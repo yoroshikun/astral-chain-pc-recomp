@@ -316,6 +316,16 @@ NVIDIA DLSS and AMD FSR 3, and shares their inputs, pacing, HDR10 handling, menu
   as FSR 3's `ffxfg_check.comp` does with its optical flow. Over six dumped motorway
   frames each, still content off by over 8/255 in the frame made went from 8.1 % to 0.9 %,
   and pixels of the frame made found in neither game frame nearby from 1.7 % to 0.2 %.
+- HUD pinned to the scene (the markers over characters' heads, their names, talk prompts)
+  is drawn by the game with the rest of its HUD, by the same 2D shader, so it was laid over
+  the frame made where the newer game frame has it: half a frame ahead of the scene, and
+  back in step at the game frame, a wobble at the game's frame rate. The input pass keeps
+  the last frame's picture with its HUD; a HUD pixel found there where the scene's vector
+  points (and not in place) votes for its 8x8 tile being pinned, one found in place votes
+  against. A tile with more votes for has its HUD in the colour MetalFX moves with the
+  scene instead of laid over. HUD found in neither place (appearing text, animation) and
+  HUD where the scene stands still stay laid over. A marker takes the vector of the scene
+  behind it, so one over a character against a far wall can move a little differently.
 - The motion vector scale is 1 (render pixels pointing to the last frame, MetalFX's own
   convention). Scales of 2 and 0.5 moved the ghost further and nearer, which is how the
   road's vectors were found to be the cause. Depth is not reversed.
