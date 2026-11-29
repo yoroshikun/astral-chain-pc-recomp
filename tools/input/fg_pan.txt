@@ -1,0 +1,17 @@
+# Frame generation's order on screen (docs/macos.md): load_save.txt's way into the first save slot, the two tutorial
+# messages a save made in the Neuron HQ opens on (Legatus Menu, Saving Your Game) closed with +, then camera pans with
+# the right stick from 42 s of the world clock: record 42.5 s on with AC_PRESENT_SEQ=42500,240 and read the recording
+# with tools/present_seq.py.
+@2100 PLUS 35
+@10000 ZL 400
+@10000 ZR 400
+@14000 A 200
+@21500 A 200
+@24000 A 200
+@27000 LEFT 150
+@28000 A 200
+@37000 PLUS 200
+@39500 PLUS 200
+@42000 RSTICK 32767 0 3000
+@45500 RSTICK -32767 0 3000
+@49000 RSTICK 16000 0 3000

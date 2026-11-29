@@ -283,6 +283,17 @@ static int create_device(void) {
     // A portability implementation (MoltenVK) must have its subset extension enabled (vulkan_beta.h names it).
     int portability = has_ext(ep, ne, "VK_KHR_portability_subset");
     if (portability) ext[n_ext++] = "VK_KHR_portability_subset";
+    // The display's present times (VK_GOOGLE_display_timing): on macOS frame generation's pictures go to MoltenVK's one
+    // queue at once, each with the time to show it (vk_backend.c present_main); anywhere for AC_PRESENT_SEQ, a
+    // debugging aid that records when the display showed each picture (gfx_present.c).
+    int want_timing = gfx_present_seq_wanted();
+#ifdef __APPLE__
+    want_timing = 1;
+#endif
+    if (want_timing && has_ext(ep, ne, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) {
+        g_vk.has_display_timing = 1;
+        ext[n_ext++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
+    }
 #ifdef __APPLE__
     if (has_ext(ep, ne, VK_EXT_METAL_OBJECTS_EXTENSION_NAME)) {
         g_vk.has_metal_objects = 1;

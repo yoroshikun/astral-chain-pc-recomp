@@ -100,6 +100,23 @@ static void present_main(void *arg) {
         vk_present_fg(n > 0, 0);                     // a generated frame's present: out of Reflex's tracking
         vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, crop);
         int made = n ? vk_dlssg_end() : -1;
+        // The game's frame goes out n/(n+1) of a period after its display time, the generated ones before it at even
+        // steps from that time on (with none made, the first blit showed the game's frame: at the same time).
+        uint64_t base = j.at ? j.at : kern_now_ns(), step = period / (uint64_t)(n + 1);
+#ifdef __APPLE__
+        // MoltenVK has one queue, and a present is a command buffer on it: a picture flipped once the replay has queued
+        // the next frame's work reaches the display only after that work ran. Flipped at its time, the frame made came
+        // out a refresh or more late, just before the game's frame (measured with AC_PRESENT_SEQ at 30 fps on 240 Hz:
+        // 53 of 239 intervals even, 12.5 then 20.8 ms; FSR 3's the same), so a camera pan stepped forward and back. So
+        // the frame made goes to the queue now, ahead of the next frame's work, and the game's frame right after it
+        // (a copy, long done by its time), each with the time the display is to show it (VK_GOOGLE_display_timing:
+        // MoltenVK's presentAtTime). Where the GPU does not have the frame made by its time (gfx_present.c measures
+        // it), the CPU paces them as below.
+        int timed = made >= 0 && vk_present_timed_ok();
+#else
+        int timed = 0;
+#endif
+        if (timed) vk_present_flip_at(base + (uint64_t)(made ? 0 : n) * step, base, made ? 1 : 0);
         uint64_t f = vk_sync_submit(NULL, 0);   // a timeline value after the blit: deferred destruction waits for the blit too
         if (j.value && f != j.value)
             rt_fatal("vk: the present of frame %llu signalled %llu, queued as %llu", (unsigned long long)j.frame,
@@ -114,11 +131,23 @@ static void present_main(void *arg) {
         uint64_t t0 = kern_now_ns();
         if (made < 0) {
             wait_until(j.at);
+        } else if (timed) {
+            // the rest of the set after the replay goes on: its blits wait for a drawable of the swapchain (two of its
+            // three are this set's until the display shows them), which the replay must not wait for
+            for (int k = 2; k <= made; k++) {
+                vk_present_fg(1, 1);
+                vk_present_blit(vk_dlssg_image(k), VK_IMAGE_LAYOUT_GENERAL, vk_dlssg_format(), j.w, j.h, crop);
+                vk_present_flip_at(base + (uint64_t)(k - 1) * step, 0, 0);
+            }
+            if (made > 0) {
+                vk_present_fg(0, 1);   // the game's own frame, the last picture of its set
+                vk_present_frame_id(j.lid);
+                vk_present_blit(vk_dlssg_image(0), VK_IMAGE_LAYOUT_GENERAL, vk_dlssg_format(), j.w, j.h, crop);
+                vk_present_flip_at(base + (uint64_t)n * step, base, 2);
+            }
+            wait_until(base + (uint64_t)n * step);   // the next set after this one's time: one set queued ahead at most
         } else {
-            // The game's frame goes out n/(n+1) of a period after its display time, the generated ones before it at
-            // even steps from that time on (with none made, the first blit showed the game's frame: at the same time).
             // The later blits read only frame generation's images, so the replay need not wait for them.
-            uint64_t base = j.at ? j.at : t0, step = period / (uint64_t)(n + 1);
             for (int k = 1; k <= made; k++) {
                 if (k > 1) vk_present_fg(1, 1);
                 if (k > 1) vk_present_blit(vk_dlssg_image(k), VK_IMAGE_LAYOUT_GENERAL, vk_dlssg_format(), j.w, j.h, crop);

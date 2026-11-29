@@ -348,3 +348,58 @@ about twenty runs back to back, so only rows from the same batch are compared ab
 Not tested: HDR output (the 10-bit HDR10 pictures are created as `RGB10A2Unorm` textures
 for MetalFX).
 
+### Frame generation's pacing on macOS
+
+With 2x at 30 fps a camera pan stepped forward and back. The frames made were right (each
+halfway between its game frames), but the display showed them late: a refresh or more after
+their time, just before the game frame that follows. MoltenVK has one queue and a present is
+a command buffer on it, so a picture flipped after the replay has queued the next frame's
+work reaches the display only once that work ran. The game frame, flipped a step later, did
+not wait. FSR 3's frame generation did the same.
+
+So on macOS the frame made goes to the queue right after its blit, ahead of the next frame's
+work, and the game frame right after it, each with the time the display is to show it
+(`VK_GOOGLE_display_timing`, MoltenVK's `presentAtTime`; `vk_backend.c` `present_main`). The
+display's times of each set come back to `gfx_present.c`. When most of the frames made still
+come out late (the GPU does not have them by their time), it falls back to the CPU-timed
+flips, as before, for 10 s. Asking for every set later does not help there: two of the
+swapchain's three drawables are held until the display shows them, so the next set's blit,
+which the replay waits for, comes later too. At 60 fps that never caught up.
+
+Measured on the M6 (240 Hz 5K display, FIFO), a camera pan in the Neuron HQ on a user's save,
+2560x1440 output from a 1696x954 scene (MetalFX upscaling, quality), 2026-11-29. Even
+intervals are those of a step, where the display showed each picture a step after the one
+before. On screen is the median time from the set's first blit to the display showing each
+picture.
+
+| Cap, output | Pacing | Even intervals | Frame made on screen | Game frame on screen | Game fps |
+|---|---|---|---|---|---|
+| 30, 2560x1440 | CPU-timed flips (before) | 53 of 239 (12.5, 20.8 ms) | 31.9 ms | 44.5 ms | 30.4 |
+| 30, 2560x1440 | timed presents, 8 s | 412 of 479 | 22.4 ms | 39.0 ms | 30.1 |
+| 60, 1920x1080 window | CPU-timed flips (before) | 18 of 479 (4.2, 12.5 ms) | 21.6 ms | 25.7 ms | 60.7 |
+| 60, 2560x1440 (GPU-bound) | CPU-timed flips (before) | 1 of 479 (4.2, 20.8 ms) | 50.4 ms | 54.8 ms | 41.2 |
+| 60, 2560x1440 (GPU-bound) | falls back to CPU-timed flips | 1 of 479 | 50.6 ms | 55.0 ms | 40.8 |
+| 30, 3840x2160 (GPU-bound) | CPU-timed flips (before) | 0 of 239 (4.2, 35 ms) | 81.0 ms | 85.4 ms | 25.0 |
+
+The frames made sat halfway between their game frames in every run (t = 0.50, below). The
+uneven intervals left at 30 fps come with the game's own hitches (that run dropped frames,
+gaps up to 70 ms); earlier variants of the same scheme gave 224 to 230 of 239 and 442 to 469
+of 479. Where the game frame
+already takes the GPU's time (the GPU-bound rows), or with only 8.3 ms between pictures (60
+fps), the frame made is not ready by its time with either pacing. Those cases come out as
+before: the frame made a refresh before the game frame. In the 1080p window at 60 the timed
+presents held in some runs (467 of 479) and fell back in others.
+
+To record: `AC_PRESENT_SEQ=<from ms>,<blits>[,<dir>]` saves a 640x360 picture of every blit
+from that time of the world clock on, with when each was blitted, flipped and shown by the
+display. `tools/input/fg_pan.txt` loads the first save slot and pans the camera (on a save
+made in the Neuron HQ, it closes the two tutorial messages first). `tools/present_seq.py`
+reads the recording: the intervals, the latency and where each frame made sits between its
+game frames (t, by the picture's shift; 0.5 halfway, outside 0..1 out of order):
+
+```sh
+.venv/bin/python tools/run_game.py build/v101 --script tools/input/fg_pan.txt --seconds 53 --tag pan \
+    --show --env AC_FPS=30 --env AC_FRAME_GENERATION=2x --env "AC_PRESENT_SEQ=42500,480,$PWD/build/pan"
+.venv/bin/python tools/present_seq.py build/pan
+```
+

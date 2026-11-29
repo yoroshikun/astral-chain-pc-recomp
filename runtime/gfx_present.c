@@ -23,6 +23,7 @@
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "nvn_api.h"
+#include "png.h"
 #include "platform/platform.h"
 #include "ui/menu.h"
 #include "vk.h"
@@ -158,6 +159,9 @@ static VkDeviceSize g_cap_size;
 static int g_cap_w, g_cap_h, g_cap_valid;
 static int g_flip_on;            // vk_present_blit submitted the blit of swapchain image g_flip_idx; vk_present_flip presents it
 static uint32_t g_flip_idx;
+static uint64_t g_flip_at;       // vk_present_flip_at: when the display is to show it (plat_now_ns), 0 at once
+static uint64_t g_flip_set;      // and for the first and last picture of a set (gap_measure): the set, its role
+static int g_flip_role;
 static uint64_t g_blit_lid, g_flip_lid;   // the low-latency frame (vk_lowlat.c) of the next blit and of the waiting present
 static int g_blit_oob, g_flip_oob;        // the same for the out-of-band queue (vk_present_fg)
 static int g_blit_more;                   // the next blit shows a further picture of a game frame (vk_present_fg)
@@ -300,6 +304,98 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
 
 const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_got, __ATOMIC_ACQUIRE); }
 
+#define SEQ_W 640
+#define SEQ_H 360
+#define SEQ_BYTES ((VkDeviceSize)SEQ_W * SEQ_H * 4)
+#define SEQ_MAX 600
+typedef struct { uint64_t frame, blit_ns, flip_ns, shown_ns; int made, flipped; } SeqRec;
+static struct {
+    int state;                 // 0 not read, 1 waiting or recording, 2 done or off
+    int64_t from_us;
+    int n, got, flip;          // blits to record, recorded, the one the waiting present shows (+1)
+    char dir[512];
+    VkImage img;
+    VmaAllocation img_mem;
+    VkFormat fmt;
+    VkBuffer buf;
+    VmaAllocation buf_mem;
+    uint8_t *map;
+    SeqRec rec[SEQ_MAX];
+} S;
+static void seq_finish(void);
+
+// ---- the display's present times (VK_GOOGLE_display_timing, has_display_timing; g_pl). A present with a desired time
+// (vk_present_flip_at) or recorded by AC_PRESENT_SEQ carries a present ID; the display's times come back a few
+// presents later (present_times_poll). For frame generation on macOS (vk_backend.c), whether its pictures can go to the
+// queue at once with their times: the first picture of a set (the frame made) waits for the game frame's work and the
+// interpolation, the last (the game's frame) only for a copy, so where the GPU does not have the first by its time the
+// two come out closer together than asked for, or in the same refresh, the order between them then the display's. More
+// than half of TIMED_SETS sets short of their gap by over half a refresh, twice in a row: TIMED_OFF_NS of the CPU's
+// paced flips (FIFO's order, as before), then a new try. Asking for the sets later does not help there: two of the
+// swapchain's three drawables are a set's until the display shows them, and the next set's blit, which the replay
+// waits for, waits for one, so the next frame made comes later by as much (tried at 60 fps: it never caught up). A set
+// whose time had passed when it was queued (a hitch, a load: late on the CPU) is not measured (flip_locked).
+#define PT_RING 256
+#define TIMED_SETS 16
+#define TIMED_OFF_NS 10000000000ull
+static struct { uint32_t pid; int seq, role; uint64_t at, set; } g_pt[PT_RING];   // role: 1 first of a set, 2 last
+static uint32_t g_pid;
+static uint64_t g_first_set, g_first_at, g_first_shown;   // the last first picture the display showed
+static int g_sets, g_short, g_bad;
+static uint64_t g_untimed_until;
+static unsigned g_timed_logs;
+
+static void gap_measure(int role, uint64_t set, uint64_t at, uint64_t shown) {
+    if (role == 1) {
+        g_first_set = set, g_first_at = at, g_first_shown = shown;
+        return;
+    }
+    if (set != g_first_set || !g_first_shown || at <= g_first_at) return;
+    double hz = gfx_window_refresh_hz();
+    uint64_t refresh = hz > 0 ? (uint64_t)(1e9 / hz) : 16666667;
+    int64_t short_by = (int64_t)(at - g_first_at) - ((int64_t)shown - (int64_t)g_first_shown);
+    g_short += short_by > (int64_t)refresh / 2;
+    if (++g_sets < TIMED_SETS) return;
+    g_bad = g_short > TIMED_SETS / 2 ? g_bad + 1 : 0;
+    if (g_bad >= 2) {
+        g_untimed_until = kern_now_ns() + TIMED_OFF_NS, g_bad = 0;
+        if (g_timed_logs < 10)
+            rt_log("gfx: frame generation: %d of the last %d frames made came out after their time (the GPU is late): "
+                   "paced by the CPU for %.0f s%s", g_short, g_sets, TIMED_OFF_NS / 1e9,
+                   ++g_timed_logs == 10 ? " (no more of these)" : "");
+    }
+    g_sets = 0, g_short = 0;
+}
+
+static void present_times_poll(void) {
+    VkCtx *c = vk_ctx();
+    static PFN_vkGetPastPresentationTimingGOOGLE past;
+    if (!c->has_display_timing || !g_sc) return;
+    if (!past) past = (PFN_vkGetPastPresentationTimingGOOGLE)vkGetDeviceProcAddr(c->device, "vkGetPastPresentationTimingGOOGLE");
+    if (!past) return;
+    VkPastPresentationTimingGOOGLE t[32];
+    for (;;) {
+        uint32_t n = 32;
+        if (past(c->device, g_sc, &n, t) < 0 || !n) return;
+        for (uint32_t i = 0; i < n; i++) {
+            const typeof(g_pt[0]) *e = &g_pt[t[i].presentID % PT_RING];
+            if (e->pid != t[i].presentID) continue;
+            if (e->seq && e->seq <= S.got) S.rec[e->seq - 1].shown_ns = t[i].actualPresentTime;
+            if (e->role && e->at) gap_measure(e->role, e->set, e->at, t[i].actualPresentTime);
+        }
+        if (n < 32) return;
+    }
+}
+
+int vk_present_timed_ok(void) {
+    plat_rmutex_lock(&g_pl);
+    present_times_poll();
+    int ok = vk_ctx()->has_display_timing && kern_now_ns() >= g_untimed_until;
+    plat_rmutex_unlock(&g_pl);
+    return ok;
+}
+
+
 // Queues the present of a blit vk_present_blit left waiting (g_pl held). A swapchain rebuild and the next blit flush it
 // first; the device release drops it.
 static void flip_locked(void) {
@@ -312,6 +408,28 @@ static void flip_locked(void) {
                            .pNext = vk_lowlat_flip_begin(g_flip_lid, &pid_info, &pid),   // Reflex: the frame's present ID
                            .waitSemaphoreCount = 1, .pWaitSemaphores = &g_render_done[g_flip_idx], .swapchainCount = 1,
                            .pSwapchains = &g_sc, .pImageIndices = &g_flip_idx};
+    // a desired time, or the AC_PRESENT_SEQ recording: a present ID, for the display's time of it
+    int seq = S.flip;
+    S.flip = 0;
+    if (seq) {
+        S.rec[seq - 1].flip_ns = kern_now_ns();
+        S.rec[seq - 1].flipped = 1;
+    }
+    // A time already passed (a hitch, a load: late on the CPU) goes as none: two pictures given past times can come out
+    // in the same refresh, in either order, where FIFO shows each in turn; such a set is not measured either.
+    if (g_flip_at && g_flip_at <= kern_now_ns()) g_flip_at = 0, g_flip_role = 0;
+    VkPresentTimeGOOGLE pt = {.desiredPresentTime = g_flip_at};
+    VkPresentTimesInfoGOOGLE pti = {.sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .pNext = pi.pNext,
+                                    .swapchainCount = 1, .pTimes = &pt};
+    if ((seq || g_flip_at) && vk_ctx()->has_display_timing) {
+        if (!++g_pid) g_pid = 1;
+        pt.presentID = g_pid;
+        g_pt[g_pid % PT_RING].pid = g_pid, g_pt[g_pid % PT_RING].seq = seq;
+        g_pt[g_pid % PT_RING].at = g_flip_at, g_pt[g_pid % PT_RING].set = g_flip_set;
+        g_pt[g_pid % PT_RING].role = g_flip_role;
+        pi.pNext = &pti;
+    }
+    g_flip_at = 0, g_flip_set = 0, g_flip_role = 0;
     // frame generation's frames from the out-of-band queue (vk_device.c), which only this thread uses, under g_pl
     VkQueue oob = g_flip_oob ? vk_oob_present_queue() : VK_NULL_HANDLE;
     if (!oob) vk_queue_lock();
@@ -322,6 +440,8 @@ static void flip_locked(void) {
     g_flip_lid = 0;
     vk_device_fault_report(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
+    present_times_poll();
+    if (S.state == 1 && S.got >= S.n) seq_finish();
 }
 
 static void free_capture(void) {
@@ -557,6 +677,146 @@ int vk_thumbs_read(uint64_t frame, uint8_t *rgba) {
     return ok != 0;
 }
 
+// ---- AC_PRESENT_SEQ=<from ms>,<blits>[,<dir>] (g_pl): a debugging aid for frame generation's order on screen. From
+// <from ms> of the world clock (frame_step_world_us) on, each blit's swapchain image goes down to SEQ_W x SEQ_H into
+// its own slot of a host-visible buffer, and its present carries a VK_GOOGLE_display_timing present ID; after <blits>
+// of them the pictures are written to <dir> (default seq) as s<n>.png, and seq.tsv lists per blit: the game frame, what
+// it showed (game, made: a frame generation made, or game frame its set ends with), when it was blitted and flipped
+// (kern_now_ns) and when the display showed it (actualPresentTime), so the pictures can be ordered as the display did.
+
+int gfx_present_seq_wanted(void) {
+    const char *v = cfg_get("AC_PRESENT_SEQ");
+    return v && *v;
+}
+
+// The blit about to be recorded is in the window: 1 (after it was set up), the slot it takes is S.got.
+static int seq_take(void) {
+    if (S.state == 0) {
+        S.state = 2;
+        const char *v = cfg_get("AC_PRESENT_SEQ");
+        double from = 0;
+        int n = 0, off = 0;
+        if (!v || sscanf(v, "%lf,%d%n", &from, &n, &off) < 2 || n <= 0) return 0;
+        snprintf(S.dir, sizeof S.dir, "%s", v[off] == ',' ? v + off + 1 : "seq");
+        S.n = n > SEQ_MAX ? SEQ_MAX : n;
+        S.from_us = (int64_t)(from * 1000.0);
+        S.state = 1;
+        rt_log("gfx: present sequence: %d blits from %.0f ms of the world clock into %s%s", S.n, from, S.dir,
+               vk_ctx()->has_display_timing ? "" : " (no display timing: the shown times stay 0)");
+    }
+    if (S.state != 1 || S.got >= S.n) return 0;
+    VkCtx *c = vk_ctx();
+    VkFormat tf = g_sc_hdr ? VK_FORMAT_R8G8B8A8_UNORM : g_sc_fmt;
+    if (!S.buf) {   // at the first present: made in the window, it held the present up
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = SEQ_BYTES * (VkDeviceSize)S.n,
+                                 .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+        VmaAllocationInfo info;
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = tf,
+                                .extent = {SEQ_W, SEQ_H, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+        VmaAllocationCreateInfo ii = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateBuffer(c->vma, &bi, &ai, &S.buf, &S.buf_mem, &info) != VK_SUCCESS || !info.pMappedData ||
+            vmaCreateImage(c->vma, &ci, &ii, &S.img, &S.img_mem, NULL) != VK_SUCCESS) {
+            rt_log("gfx: present sequence off: no buffer or image");
+            S.state = 2;
+            return 0;
+        }
+        S.map = info.pMappedData;
+        S.fmt = tf;
+    }
+    int64_t w = frame_step_world_us();
+    if (w < 0 || w < S.from_us) return 0;
+    if (S.fmt != tf) {
+        rt_log("gfx: present sequence ends: the swapchain format changed");
+        S.n = S.got;
+        return 0;
+    }
+    return 1;
+}
+
+static void seq_record(VkCommandBuffer cb, VkImage dst, int made) {
+    sync_barrier(cb, S.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageBlit region = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int)g_sc_ext.width, (int)g_sc_ext.height, 1}},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {SEQ_W, SEQ_H, 1}}};
+    vkCmdBlitImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, S.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                   VK_FILTER_LINEAR);
+    sync_barrier(cb, S.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                 VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkBufferImageCopy bc = {.bufferOffset = SEQ_BYTES * (VkDeviceSize)S.got,
+                            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {SEQ_W, SEQ_H, 1}};
+    vkCmdCopyImageToBuffer(cb, S.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, S.buf, 1, &bc);
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                           .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(cb, &d);
+    SeqRec *r = &S.rec[S.got];
+    r->frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    r->blit_ns = kern_now_ns();
+    r->made = made;
+    S.got++;
+    S.flip = S.got;
+}
+
+// After the last present of the window: the device idle, the display's times read, the files written.
+static void seq_finish(void) {
+    VkCtx *c = vk_ctx();
+    vk_queue_lock();
+    vkDeviceWaitIdle(c->device);
+    vk_queue_unlock();
+    for (int i = 0; i < 10; i++) {   // the last presents' times come once the display showed them
+        present_times_poll();
+        if (S.rec[S.got - 1].shown_ns) break;
+        plat_wait_ns(20000000);
+    }
+    plat_file_mkdir_p(S.dir);
+    char path[640];
+    snprintf(path, sizeof path, "%s/seq.tsv", S.dir);
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "n\tframe\tshowed\tblit_ms\tflip_ms\tshown_ms\tlag_ms\n");
+        uint64_t t0 = S.rec[0].blit_ns, s0 = 0;
+        for (int i = 0; i < S.got && !s0; i++) s0 = S.rec[i].shown_ns;
+        for (int i = 0; i < S.got; i++) {
+            const SeqRec *r = &S.rec[i];
+            // lag: the flip to the display showing it (both mach_absolute_time on macOS, MoltenVK's presentedTime)
+            fprintf(f, "%d\t%llu\t%s\t%.3f\t%.3f\t%.3f\t%.3f\n", i, (unsigned long long)r->frame,
+                    r->made == 1 ? "made" : r->made == 2 ? "game-after" : "game", (r->blit_ns - t0) / 1e6,
+                    r->flipped ? (r->flip_ns - t0) / 1e6 : -1.0, r->shown_ns && s0 ? ((double)r->shown_ns - (double)s0) / 1e6 : -1.0,
+                    r->shown_ns && r->flipped ? ((double)r->shown_ns - (double)r->flip_ns) / 1e6 : -1.0);
+        }
+        fclose(f);
+    }
+    vmaInvalidateAllocation(c->vma, S.buf_mem, 0, VK_WHOLE_SIZE);
+    int bgr = S.fmt == VK_FORMAT_B8G8R8A8_UNORM || S.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    uint8_t *px = malloc(SEQ_BYTES);
+    PngBufs pb = {0};
+    for (int i = 0; px && i < S.got; i++) {
+        memcpy(px, S.map + SEQ_BYTES * (VkDeviceSize)i, SEQ_BYTES);
+        if (bgr)
+            for (size_t k = 0; k < SEQ_BYTES; k += 4) {
+                uint8_t t = px[k];
+                px[k] = px[k + 2], px[k + 2] = t;
+            }
+        snprintf(path, sizeof path, "%s/s%04d.png", S.dir, i);
+        png_write_rgb(path, px, SEQ_W, SEQ_H, 4, SEQ_W * 4, &pb);
+    }
+    png_bufs_free(&pb);
+    free(px);
+    rt_log("gfx: present sequence: %d blits written to %s", S.got, S.dir);
+    vmaDestroyImage(c->vma, S.img, S.img_mem);
+    vmaDestroyBuffer(c->vma, S.buf, S.buf_mem);
+    S.img = VK_NULL_HANDLE, S.buf = VK_NULL_HANDLE, S.map = NULL;
+    S.state = 2;
+}
+
 // AC_PRESENT_SHOT (boot.c rt_frame_presented): the swapchain image of the next present, as the window shows it (after
 // FSR and the colour adjustment), at the swapchain's size. --shot saves the game's texture instead.
 static char g_present_shot[PLAT_PATH_MAX];
@@ -732,6 +992,12 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         g_pre_record = NULL;
         src = fn(&cb, src, slot, &fmt);   // cb: the second command buffer when it split the blit (vk_present_split)
     }
+    // AC_PRESENT_SEQ: whether this blit shows a frame frame generation made, or the game frame after them
+    int seq = seq_take(), seq_made = 0;
+    if (seq && general && src) {
+        for (int k = 1; k <= 5 && !seq_made; k++) seq_made = src == vk_dlssg_image(k);
+        if (!seq_made && g_blit_more && src == vk_dlssg_image(0)) seq_made = 2;
+    }
     VkImage dst = g_sc_img[idx];
     sync_barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -820,6 +1086,15 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         last_write = 0;
         record_thumb(cb, dst, slot);
     }
+    if (seq) {
+        if (last != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+            sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        last_write = 0;
+        seq_record(cb, dst, seq_made);
+    }
     sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vk_crumb(cb, VK_CRUMB_PRESENT_END, crumb);
     vkEndCommandBuffer(cb);
@@ -871,6 +1146,13 @@ void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, in
 
 void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
     present_image(src, layout, fmt, w, h, crop, 1);
+}
+
+void vk_present_flip_at(uint64_t at, uint64_t set, int role) {
+    plat_rmutex_lock(&g_pl);
+    g_flip_at = at, g_flip_set = set, g_flip_role = role;
+    flip_locked();
+    plat_rmutex_unlock(&g_pl);
 }
 
 void vk_present_flip(void) {

@@ -44,7 +44,9 @@ typedef struct VkCtx {
         has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata)
         has_nv_low_latency2,                // VK_NV_low_latency2 + VK_KHR_present_id (vk_lowlat.c, Reflex)
         has_amd_anti_lag,                   // VK_AMD_anti_lag (vk_lowlat.c, Anti-Lag 2)
-        has_metal_objects;                  // VK_EXT_metal_objects (vk_metalfx.mm, MoltenVK on macOS)
+        has_metal_objects,                  // VK_EXT_metal_objects (vk_metalfx.mm, MoltenVK on macOS)
+        has_display_timing;                 // VK_GOOGLE_display_timing: on macOS (frame generation's presents,
+                                            // vk_backend.c), elsewhere only with AC_PRESENT_SEQ (gfx_present.c)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. AC_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -182,6 +184,15 @@ void vk_contact_release(void);   // before the device goes away
 void vk_ao_frame(void);     // at each present: the setting read again when it changed, the frame's state reset
 void vk_ao_release(void);   // before the device goes away
 void vk_present_flip(void);
+// vk_present_flip with the time the display is to show the picture (plat_now_ns, VK_GOOGLE_display_timing's desired
+// present time; MoltenVK presents the drawable at it): has_display_timing only. Never earlier, later if it is late.
+// set, role: frame generation's pictures, measured for vk_present_timed_ok: the set (its time), 1 its first picture,
+// 2 its last.
+void vk_present_flip_at(uint64_t at, uint64_t set, int role);
+// Frame generation's pictures can go out with vk_present_flip_at: display timing, and the GPU has had the first picture
+// of the recent sets by its time (gfx_present.c: the display's gaps between the first and last picture of a set).
+int vk_present_timed_ok(void);
+int gfx_present_seq_wanted(void);   // AC_PRESENT_SEQ is set (gfx_present.c): the device enables display timing
 // The present lock, for calls that need the swapchain synchronised with the acquire and the present (vk_lowlat.c's
 // Reflex sleep): returns the swapchain, VK_NULL_HANDLE when there is none; vk_present_unlock in either case.
 VkSwapchainKHR vk_present_lock(void);
