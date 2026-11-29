@@ -8,9 +8,7 @@
 //   MetalFX takes that frame generation does not already hold in a form it reads: the HUD-less picture into this
 //   frame's colour image (two, in turn: this frame's and the previous one's), the HUD alone (the picture's pixels where
 //   it differs from the HUD-less one, alpha 1 there; MetalFX lays it over the frame it makes, so the HUD is not moved
-//   with the scene; HUD pinned to the scene, the markers over characters' heads, goes into the colour instead, so it
-//   moves with the scene: the shader says how it is told apart, by the last frame's picture with its HUD, kept in
-//   back[]), the depth aspect as R32F, and the game's motion vectors checked against the two pictures as FSR 3's
+//   with the scene), the depth aspect as R32F, and the game's motion vectors checked against the two pictures as FSR 3's
 //   frame generation checks them (a vector the picture does not follow, such as the road's under the motorbike's rear
 //   light glow, gives way to none: the shader says why). Each of these images is made exportable, and so is the output
 //   (vk_dlssg.c), so MetalFX reads and writes them in place;
@@ -52,11 +50,6 @@ extern "C" {
 // (vk_ffxfg.c CHECK_*, measured there on the same motorway) but CHECK_EPS: FSR 3 takes 6 of 255 for the optical flow's
 // vector, and a fraction of the game's explains less of the road: on the dumped motorway frame 6, 12, 24 and 32 replaced
 // 20, 49, 71 and 76 % of the road's vectors beside the bike, none on the billboards or the sky at any of them.
-// The HUD pinned to the scene (shaders/mfxfg_prep.comp): a HUD pixel within PIN_EPS of the last frame's picture where
-// the scene's vector points, and the scene moved at least PIN_FROM picture pixels there, votes for moving its tile's HUD
-// with the scene.
-#define PIN_EPS (24.0f / 255.0f)
-#define PIN_FROM 1.0f
 #define CHECK_EPS (24.0f / 255.0f)
 #define CHECK_OFF (6.0f / 255.0f)
 #define CHECK_FROM 8.0f
@@ -88,7 +81,6 @@ static struct {
     uint32_t w, h, rw, rh;
     VkFormat fmt;
     MfxImg color[2], ui, z, mv;
-    MfxImg back[2];                 // the pictures with their HUD, in turn like color: the pinned HUD's test (PIN_*)
     int cur;                        // color[cur] is this frame's HUD-less picture, color[cur ^ 1] the previous one's
     int primed;                     // color[cur ^ 1] holds the previous frame (a history to interpolate from)
     // MTLTextures of the images frame generation passes in (its output): looked up once each
@@ -139,15 +131,14 @@ extern "C" int vk_mfxfg_supported(void) {
 }
 
 // ---------------------------------------------------------------- set-up: the semaphore and the prep pass
-// shaders/mfxfg_prep.comp: its bindings (3, 4, 5, 8 and 11 storage images, the rest sampled) and push constants
-enum { PREP_BINDINGS = 12 };
-static int storage_binding(uint32_t i) { return i == 3 || i == 4 || i == 5 || i == 8 || i == 11; }
+// shaders/mfxfg_prep.comp: its bindings (3, 4, 5 and 8 storage images, the rest sampled) and push constants
+enum { PREP_BINDINGS = 10 };
+static int storage_binding(uint32_t i) { return i == 3 || i == 4 || i == 5 || i == 8; }
 typedef struct {
     int32_t size[2], rsize[2];
     float k[4];
     float threshold, zinf;
     int32_t check;
-    float pin_eps, pin_from;
 } PrepConsts;
 
 static int set_up(void) {
@@ -282,7 +273,6 @@ static int img_make(VkCommandBuffer cb, MfxImg *i, uint32_t w, uint32_t h, VkFor
 static void images_free(void) {
     F.interp = nil;
     img_free(&F.color[0]), img_free(&F.color[1]), img_free(&F.ui), img_free(&F.z), img_free(&F.mv);
-    img_free(&F.back[0]), img_free(&F.back[1]);
     for (int i = 0; i < 4; i++) F.known[i] = VK_NULL_HANDLE, F.known_tex[i] = nil;
     F.w = F.h = F.rw = F.rh = 0;
     F.fmt = VK_FORMAT_UNDEFINED;
@@ -317,8 +307,7 @@ static int ensure(VkCommandBuffer cb, const MfxFgEval *e, id<MTLTexture> out) {
     uint64_t t0 = plat_now_ns();
     if (!img_make(cb, &F.color[0], e->w, e->h, e->format) || !img_make(cb, &F.color[1], e->w, e->h, e->format) ||
         !img_make(cb, &F.ui, e->w, e->h, e->format) || !img_make(cb, &F.z, e->rw, e->rh, VK_FORMAT_R32_SFLOAT) ||
-        !img_make(cb, &F.mv, e->rw, e->rh, VK_FORMAT_R16G16_SFLOAT) || !img_make(cb, &F.back[0], e->w, e->h, e->format) ||
-        !img_make(cb, &F.back[1], e->w, e->h, e->format)) {
+        !img_make(cb, &F.mv, e->rw, e->rh, VK_FORMAT_R16G16_SFLOAT)) {
         images_free();
         fail_run("its images could not be made");
         return 0;
@@ -401,7 +390,7 @@ static void prep(VkCommandBuffer cb, const MfxFgEval *e, int check) {
     // the depth of a point at infinity for a projection to 0 near .. 1 far: far / (far - near)
     float zinf = e->far_z > e->near_z && e->near_z > 0 ? e->far_z / (e->far_z - e->near_z) : 1.0f;
     PrepConsts pc = {{(int32_t)e->w, (int32_t)e->h}, {(int32_t)e->rw, (int32_t)e->rh},
-                     {CHECK_EPS, CHECK_OFF, 1.0f / CHECK_BACK, CHECK_FROM}, HUD_THRESHOLD, zinf, check, PIN_EPS, PIN_FROM};
+                     {CHECK_EPS, CHECK_OFF, 1.0f / CHECK_BACK, CHECK_FROM}, HUD_THRESHOLD, zinf, check};
     vkCmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     VkDescriptorImageInfo ii[PREP_BINDINGS] = {{F.nearest, e->back_view, VK_IMAGE_LAYOUT_GENERAL},
                                                {F.nearest, e->hudless_view, VK_IMAGE_LAYOUT_GENERAL},
@@ -412,9 +401,7 @@ static void prep(VkCommandBuffer cb, const MfxFgEval *e, int check) {
                                                {F.nearest, e->mv, VK_IMAGE_LAYOUT_GENERAL},
                                                {F.linear, F.color[F.cur ^ 1].view, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, F.mv.view, VK_IMAGE_LAYOUT_GENERAL},
-                                               {F.linear, e->hudless_view, VK_IMAGE_LAYOUT_GENERAL},
-                                               {F.linear, F.back[F.cur ^ 1].view, VK_IMAGE_LAYOUT_GENERAL},
-                                               {VK_NULL_HANDLE, F.back[F.cur].view, VK_IMAGE_LAYOUT_GENERAL}};
+                                               {F.linear, e->hudless_view, VK_IMAGE_LAYOUT_GENERAL}};
     VkWriteDescriptorSet wr[PREP_BINDINGS] = {};
     for (uint32_t i = 0; i < PREP_BINDINGS; i++) {
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
