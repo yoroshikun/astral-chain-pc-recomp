@@ -30,7 +30,14 @@
 
 #define MAX_H 4096
 #define NCORE 3
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if TARGET_OS_IPHONE
+#define HOST_STACK (64ull << 20)         // an iPhone has the address space for 256 MiB stacks of a few threads only
+#else
 #define HOST_STACK (256ull << 20)        // reserved, committed on demand
+#endif
 #define TLR_SIZE 0x200
 #define THREAD_OBJ_SIZE 0x400            // "current thread object" at TLR+0x1F8 (d2r-mobile thread.c)
 #define TLS_SIZE 0x2000

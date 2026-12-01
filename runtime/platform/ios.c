@@ -6,8 +6,9 @@
 // (Info.plist UIFileSharingEnabled): plat_exe_path names <Documents>/astralchain. At each launch, before anything
 // reads a path, every entry of the bundle's game folder (tools/package_ios.py) gets a symbolic link in Documents,
 // renewed when it points into an older install. What the runtime writes replaces a link (the atomic writes rename
-// over it) or is a new file, and an entry that is already a real file or folder is left alone. shader-cache is a real
-// folder with a link per bundled file, as new translations are written into it.
+// over it) or is a new file, and an entry that is already a real file or folder is left alone (the RomFS copied into
+// Documents beside an app built without it: package_ios.py --no-romfs). shader-cache is a real folder with a link per
+// bundled file, as new translations are written into it.
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #include <dirent.h>
@@ -59,6 +60,20 @@ static void link_dir(const char *src, const char *dst, int depth) {
     closedir(d);
 }
 
+// Links into an older install whose entry this one does not have (the RomFS of an app built with it, before the
+// RomFS was copied into Documents) point nowhere: they go, so a real file can take the name.
+static void prune_dangling(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));) {
+        char p[PATH_MAX];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        if (e->d_type == DT_LNK && stat(p, &st)) unlink(p);
+    }
+    closedir(d);
+}
+
 int plat_ios_prepare(void) {
     const char *home = getenv("HOME");
     char raw[PATH_MAX], exe[PATH_MAX];
@@ -66,10 +81,14 @@ int plat_ios_prepare(void) {
     if (!home || _NSGetExecutablePath(raw, &n) || !realpath(raw, exe)) return 0;
     snprintf(root, sizeof root, "%s/Documents", home);
     mkdir(root, 0755);
+    char profile[PATH_MAX];   // the saves: main.c takes a profile folder beside the exe when there is one
+    snprintf(profile, sizeof profile, "%s/profile", root);
+    mkdir(profile, 0755);
     char *slash = strrchr(exe, '/');
     if (!slash) return 0;
     snprintf(slash, sizeof exe - (size_t)(slash - exe), "/game");
     link_dir(exe, root, 0);
+    prune_dangling(root);
     return 1;
 }
 #endif

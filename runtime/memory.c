@@ -29,6 +29,16 @@ _Static_assert(HEAP_OFF + HEAP_CAP <= LOW_SIZE, "guest heap must fit the reserve
 #define ALIAS_SIZE (64 * GiB)      // Horizon's for a 39-bit address space
 #define ALIAS_MIN (8 * GiB)        // the smallest one mem_init settles for (the game maps the pool, about 3.3 GiB)
 #define ALIAS_ALIGN (4 * GiB)
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if TARGET_OS_IPHONE
+// An iPhone's process has 64 GiB above the GPU carve-out (448-512 GiB) and only a few GiB below: the alias region
+// leaves room there for the host threads' stacks (docs/ios.md).
+#define ALIAS_FIRST (16 * GiB)
+#else
+#define ALIAS_FIRST ALIAS_SIZE
+#endif
 #define ALIAS_PAGES (ALIAS_SIZE / PAGE)
 #define DEFAULT_POOL 0xCD500000ull       // retail application pool
 #define SYSTEM_RESOURCE_BUDGET (32ull << 20)
@@ -337,7 +347,7 @@ void mem_init(void) {
         // 2^39 before main runs. As MacNativeGames does on macOS 27 (games/totk/runtime/services.c), the block and an
         // alias region right after it go into one free hole anywhere below 2^39, the alias region shrinking in 4 GiB
         // steps until they fit; a fresh process (reexec_or_fail) gets libmalloc's reservation elsewhere.
-        for (uint64_t g = ALIAS_SIZE; g >= ALIAS_MIN && !low; g -= 4 * GiB)
+        for (uint64_t g = ALIAS_FIRST; g >= ALIAS_MIN && !low; g -= 4 * GiB)
             for (uint64_t at = LOW_SEARCH_FROM; at + LOW_SIZE + g <= RT_ADDRESS_LIMIT && !low; at += GiB)
                 if (reserve_at(at, LOW_SIZE + g, 1)) low = at, alias = at + LOW_SIZE, alias_size = g;
         if (!low) reexec_or_fail("a 6 GiB stack and heap block and an alias region of 8 GiB or more below 2^39");

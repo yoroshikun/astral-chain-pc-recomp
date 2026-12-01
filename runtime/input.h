@@ -17,6 +17,7 @@ void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int
 // open. Any thread.
 int input_key_held(int key);
 void input_block(int on);
+int input_pad_connected(void);   // a gamepad is open (touch.c hides its controls then); any thread
 // The release gate (input_map.c, pure). The press that closes the menu or a text entry is still down when the game
 // reads its pad again, and the game must not take it for a press of its own. So every input held at that moment
 // stays hidden from the game until that input is released, and every other input reaches the game at once: wait

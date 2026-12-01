@@ -26,6 +26,7 @@
 #include "gfx_wsys.h"
 #include "input.h"
 #include "input_sdl.h"
+#include "touch.h"
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
@@ -181,6 +182,31 @@ static void handle(const SDL_Event *e) {
     input_sdl_event(e);
     menu_sdl_event(e);
     switch (e->type) {
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED: {
+        // On-screen controls (touch.h), or with the menu open the menu's mouse: SDL makes no mouse of the fingers
+        // (window_main), so a tap is never a mouse button the game is bound to.
+        int down = e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION;
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(g_win, &w, &h);
+        if (menu_is_open()) {
+            static SDL_FingerID menu_finger;
+            touch_release_all();   // what a finger held when the menu opened is let go
+            if (e->type == SDL_EVENT_FINGER_DOWN && !menu_finger) menu_finger = e->tfinger.fingerID;
+            if (e->tfinger.fingerID != menu_finger) break;
+            menu_event_mouse_pos(e->tfinger.x * w, e->tfinger.y * h);
+            if (e->type != SDL_EVENT_FINGER_MOTION) menu_event_mouse_button(0, down);
+            if (!down) menu_finger = 0;
+        } else if (touch_active() && h > 0) {
+            touch_finger(e->tfinger.fingerID, e->tfinger.x, e->tfinger.y, (float)w / h, down);
+        }
+        break;
+    }
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        touch_release_all();
+        break;
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) gfx_window_f12();
         if (e->key.scancode == SDL_SCANCODE_F11 && !e->key.repeat) {
@@ -229,6 +255,7 @@ static void window_main(void *arg) {
     g_window_tid = plat_thread_id();
     SDL_SetHint(SDL_HINT_APP_ID, "astralchain");   // Wayland's app id: the desktop file and the taskbar match it
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");   // fingers go to the on-screen controls (touch.h), not the mouse
     g_video_ok = SDL_Init(SDL_INIT_VIDEO);
     if (!g_video_ok) rt_log("gfx: SDL video init failed (%s)", SDL_GetError());
     // SDL's Vulkan queries need its Vulkan loader, which a window would load at creation: the instance and the device

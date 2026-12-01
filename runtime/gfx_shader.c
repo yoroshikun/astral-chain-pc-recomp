@@ -306,6 +306,9 @@ static void init_paths(void *param) {
     if (xlate_cfg && *xlate_cfg && strlen(xlate_cfg) < sizeof xlate_exe) strcpy(xlate_exe, xlate_cfg);
     else if (exe_dir[0] && file_exists(beside)) strcpy(xlate_exe, beside);
     else if (root[0]) snprintf(xlate_exe, sizeof xlate_exe, "%s/build/xlate/ac_xlate" PLAT_EXE_SUFFIX, root);
+    // No translator (iOS starts no programs): its identity still comes from ac_xlate.id beside the exe, so the cache
+    // made for it on another machine with the same host options is found.
+    else if (exe_dir[0]) strcpy(xlate_exe, beside);
     if (cache_cfg && *cache_cfg && strlen(cache_cfg) < sizeof cache_dir) strcpy(cache_dir, cache_cfg);
     else if (exe_dir[0]) snprintf(cache_dir, sizeof cache_dir, "%s/shader-cache", exe_dir);
     xlate_identity();

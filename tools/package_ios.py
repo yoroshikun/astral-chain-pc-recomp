@@ -46,13 +46,13 @@ def sdk_version(sdk):
                           check=True).stdout.strip()
 
 
-def info_plist(target, version):
+def info_plist(target, version, bundle_id):
     platform, sdk = PLATFORMS[target]
     return {
         'CFBundleDevelopmentRegion': 'en',
         'CFBundleDisplayName': 'Astral Chain',
         'CFBundleExecutable': 'astralchain',
-        'CFBundleIdentifier': BUNDLE_ID,
+        'CFBundleIdentifier': bundle_id,
         'CFBundleInfoDictionaryVersion': '6.0',
         'CFBundleName': 'Astral Chain',
         'CFBundlePackageType': 'APPL',
@@ -81,6 +81,25 @@ def info_plist(target, version):
     }
 
 
+def entitlements(profile, build):
+    """An entitlements file for a device signature: what the provisioning profile grants (application and team
+    identifiers, get-task-allow) and the memory entitlements, which it must grant too."""
+    der = subprocess.run(['security', 'cms', '-D', '-i', str(profile)], capture_output=True, check=True).stdout
+    granted = plistlib.loads(der)['Entitlements']
+    with open(ENTITLEMENTS, 'rb') as f:
+        wanted = plistlib.load(f)
+    missing = [k for k in wanted if not granted.get(k)]
+    if missing:
+        print(f'package_ios: {profile.name} does not grant {", ".join(missing)}: left out', file=sys.stderr)
+    keep = {k: v for k, v in granted.items() if k in ('application-identifier', 'com.apple.developer.team-identifier',
+                                                       'get-task-allow')}
+    keep.update({k: v for k, v in wanted.items() if granted.get(k)})
+    path = build / 'entitlements.plist'
+    with open(path, 'wb') as f:
+        plistlib.dump(keep, f)
+    return path
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--target', choices=list(PLATFORMS), default='ios-sim')
@@ -98,6 +117,8 @@ def main():
                          'translator (and with --link-host the RomFS) into its Documents')
     ap.add_argument('--sign', help='codesign identity (default: ad hoc, which only the Simulator runs)')
     ap.add_argument('--profile', type=Path, help='provisioning profile (.mobileprovision) for --sign on a device')
+    ap.add_argument('--bundle-id', default=BUNDLE_ID,
+                    help=f'the app\'s identifier (default {BUNDLE_ID}); a device needs the one of --profile')
     a = ap.parse_args()
     if (a.link_host or a.install) and a.target != 'ios-sim':
         sys.exit('package_ios: --link-host and --install are for the Simulator only')
@@ -118,7 +139,7 @@ def main():
     shutil.copy2(exe, app / 'astralchain')
     version = (ROOT / 'VERSION').read_text().strip()
     with open(app / 'Info.plist', 'wb') as f:
-        plistlib.dump(info_plist(a.target, version), f)
+        plistlib.dump(info_plist(a.target, version, a.bundle_id), f)
     (app / 'PkgInfo').write_text('APPL????')
 
     shutil.copy2(build / 'romfs-index.bin', game / 'romfs-index.bin')
@@ -136,15 +157,13 @@ def main():
             shutil.copy2(state / name, game / name)
     if (state / 'shader-cache').is_dir():
         clone(state / 'shader-cache', game / 'shader-cache')
-    if a.target == 'ios-sim':
-        xlate = ROOT / 'build' / 'xlate' / 'ac_xlate'
-        if xlate.is_file():
-            # The translator is started where it is on the Mac (--install links it into Documents): a Simulator app
-            # cannot start a copy inside itself (EACCES)
-            if xlate.with_suffix('.id').is_file():
-                shutil.copy2(xlate.with_suffix('.id'), game / 'ac_xlate.id')
-        else:
-            print('package_ios: no build/xlate/ac_xlate (tools/build_xlate.py): new shaders cannot be translated')
+    xlate = ROOT / 'build' / 'xlate' / 'ac_xlate'
+    if xlate.with_suffix('.id').is_file():   # the cache keys name the translator, also where none runs (gfx_shader.c)
+        shutil.copy2(xlate.with_suffix('.id'), game / 'ac_xlate.id')
+    # The Simulator starts the translator where it is on the Mac (--install links it into Documents): a Simulator app
+    # cannot start a copy inside itself (EACCES).
+    if a.target == 'ios-sim' and not xlate.is_file():
+        print('package_ios: no build/xlate/ac_xlate (tools/build_xlate.py): new shaders cannot be translated')
 
     if a.profile:
         shutil.copy2(a.profile, app / 'embedded.mobileprovision')
@@ -154,21 +173,21 @@ def main():
         # The memory entitlements; a sideloading tool re-signs with them where the signer's team may carry them. The
         # Simulator takes none: its apps are Mac processes, which the Mac refuses to start with an ad hoc signature
         # claiming restricted entitlements ("Security policy issue"), and it enforces no iOS memory limit.
-        cmd += ['--entitlements', str(ENTITLEMENTS)]
+        cmd += ['--entitlements', str(entitlements(a.profile, build) if a.profile else ENTITLEMENTS)]
         if ident == '-':
             print('package_ios: ad hoc signature: install with a sideloading tool that re-signs (docs/ios.md)')
     subprocess.run(cmd + [str(app)], check=True)
     size = sum(f.stat().st_size for f in app.rglob('*') if f.is_file())
     print(f'package_ios: {app}: {size / 2**30:.2f} GiB')
     if a.install:
-        install(a.install, app, extracted / 'romfs' if a.link_host else None)
+        install(a.install, app, extracted / 'romfs' if a.link_host else None, a.bundle_id)
 
 
-def install(udid, app, romfs):
+def install(udid, app, romfs, bundle_id):
     """Install on a booted Simulator device; link the Mac's translator, and romfs when given, into the app's
     Documents (the data root, platform/ios.c), which keeps links it did not make."""
     subprocess.run(['xcrun', 'simctl', 'install', udid, str(app)], check=True)
-    data = subprocess.run(['xcrun', 'simctl', 'get_app_container', udid, BUNDLE_ID, 'data'], capture_output=True,
+    data = subprocess.run(['xcrun', 'simctl', 'get_app_container', udid, bundle_id, 'data'], capture_output=True,
                           text=True, check=True).stdout.strip()
     docs = Path(data) / 'Documents'
     docs.mkdir(exist_ok=True)

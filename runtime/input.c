@@ -17,6 +17,7 @@
 #include "cfg.h"
 #include "fs.h"
 #include "host.h"
+#include "touch.h"
 #include "input.h"
 #include "input_map.h"
 #include "input_wsys.h"
@@ -802,6 +803,7 @@ static void poll_merged(int who, uint64_t *buttons, int32_t *lx, int32_t *ly, in
         if (kb && ikb_foreground()) kb_read(&b, sl, sr, &tilt);
         else if (kb) keys_seen_set(0, 0);
     }
+    if (who <= 0) touch_read(&b, sl, sr);   // the on-screen controls (touch.h): the solo player or player 1
     script_apply(who > 0, &b, sl, sr);
     if (who == (players > 1 ? 0 : -1)) rec_apply(b, sl, sr);
     uint64_t raw = b;
@@ -953,6 +955,8 @@ static inline void game_gate(int who, uint32_t held, uint64_t *buttons, int32_t 
     uint32_t w = __atomic_load_n(&g_wait[who + 1], __ATOMIC_RELAXED);
     if (__builtin_expect(w != 0, 0)) game_gate_closed(who, w, held, buttons, lx, ly, rx, ry);
 }
+
+int input_pad_connected(void) { return __atomic_load_n(&pad, __ATOMIC_RELAXED) != NULL; }
 
 int input_key_held(int key) {
     if (key <= KEY_NONE || key >= KEY_COUNT || (g_block | g_menu)) return 0;
