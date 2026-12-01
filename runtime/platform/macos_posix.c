@@ -3,6 +3,7 @@
 // processes, libproc and kqueue in place of /proc and pidfd, CoreFoundation for the locale, CoreText for the CJK
 // fonts, Mach and IOKit for the load counters.
 #define _DARWIN_C_SOURCE
+#include <TargetConditionals.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreText/CoreText.h>
 #include <IOKit/IOKitLib.h>
@@ -11,7 +12,9 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#if !TARGET_OS_IPHONE
 #include <libproc.h>
+#endif
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
@@ -403,11 +406,20 @@ int plat_module_of(uintptr_t addr, char *name, size_t cap, uintptr_t *base) {
     return snprintf(name, cap, "%s", n ? n + 1 : d.dli_fname) < (int)cap;
 }
 
-int plat_exe_path(char *out, size_t cap) {
+// The executable itself, for starting it again; plat_exe_path names where it finds its files.
+static int self_path(char *out, size_t cap) {
     char raw[PATH_MAX], real[PATH_MAX];
     uint32_t n = sizeof raw;
     if (_NSGetExecutablePath(raw, &n) || !realpath(raw, real)) return 0;
     return snprintf(out, cap, "%s", real) < (int)cap;
+}
+
+int plat_exe_path(char *out, size_t cap) {
+#if TARGET_OS_IPHONE
+    const char *root = plat_ios_root();   // platform/ios.c: the app's Documents
+    if (root) return snprintf(out, cap, "%s/astralchain", root) < (int)cap;
+#endif
+    return self_path(out, cap);
 }
 
 size_t plat_getenv(const char *name, char *out, size_t cap) {
@@ -531,11 +543,20 @@ uint32_t plat_process_id(void) { return (uint32_t)getpid(); }
 
 uint64_t plat_process_cpu_ns(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID); }
 
-// A process's start, in microseconds since 1970 (libproc); 0 when it is gone.
+// A process's start, in microseconds since 1970 (libproc; iOS has no libproc.h, so the kern.proc sysctl there); 0 when
+// it is gone.
 static uint64_t process_start_us(int pid) {
+#if TARGET_OS_IPHONE
+    struct kinfo_proc kp;
+    size_t n = sizeof kp;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    if (sysctl(mib, 4, &kp, &n, NULL, 0) || n != sizeof kp) return 0;
+    return (uint64_t)kp.kp_proc.p_starttime.tv_sec * 1000000u + (uint64_t)kp.kp_proc.p_starttime.tv_usec;
+#else
     struct proc_bsdinfo bi;
     if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) != (int)sizeof bi) return 0;
     return (uint64_t)bi.pbi_start_tvsec * 1000000u + bi.pbi_start_tvusec;
+#endif
 }
 
 uint64_t plat_process_uptime_ns(void) {
@@ -588,7 +609,7 @@ void plat_reexec(void) {
     char exe[PATH_MAX];
     fflush(stdout);
     fflush(stderr);
-    if (plat_exe_path(exe, sizeof exe)) execv(exe, self_argv());
+    if (self_path(exe, sizeof exe)) execv(exe, self_argv());
     fprintf(stderr, "FATAL: re-running the process failed (%s)\n", strerror(errno));
     _exit(70);
 }
@@ -614,7 +635,7 @@ static void spawn_attr(posix_spawnattr_t *at, short flags) {
 
 int plat_run_self(const char *env_name, const char *env_value, char *out, size_t cap, uint32_t timeout_ms) {
     char exe[PATH_MAX];
-    if (!plat_exe_path(exe, sizeof exe)) return -1;
+    if (!self_path(exe, sizeof exe)) return -1;
     int p[2];
     if (pipe_cloexec(p)) return -1;
     posix_spawn_file_actions_t fa;
@@ -874,8 +895,11 @@ long plat_child_read(PlatChild *c, void *buf, size_t cap) {
 #define RESTART_WAIT "AC_RESTART_WAIT"
 
 int plat_restart(void) {
+#if TARGET_OS_IPHONE
+    return 0;   // an iOS app cannot start itself again: the player reopens it
+#endif
     char exe[PATH_MAX], wait[64];
-    if (!plat_exe_path(exe, sizeof exe)) return 0;
+    if (!self_path(exe, sizeof exe)) return 0;
     snprintf(wait, sizeof wait, "%d.%llu", (int)getpid(), (unsigned long long)process_start_us(getpid()));
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
@@ -892,6 +916,10 @@ int plat_restart(void) {
 }
 
 int plat_spawn(const char *const *argv, const char *cwd) {
+#if TARGET_OS_IPHONE
+    (void)argv, (void)cwd;
+    return 0;   // an iOS app starts no other program
+#else
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addinherit_np(&fa, fd);
@@ -910,6 +938,7 @@ int plat_spawn(const char *const *argv, const char *cwd) {
     posix_spawnattr_destroy(&at);
     posix_spawn_file_actions_destroy(&fa);
     return e == 0;
+#endif
 }
 
 int plat_restart_wait(uint32_t timeout_ms) {

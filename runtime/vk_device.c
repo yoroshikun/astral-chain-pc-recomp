@@ -2,6 +2,9 @@
 // Ported from LAS Recomp, runtime/nvn/vulkan/device.c:33-330
 // (https://github.com/peiikai/LASRecomp @ da35b83a9611d046a9a681aae668d7085954d37f, MIT, Copyright (c) 2026 Peiikai),
 // without SDL. The VMA implementation is runtime/vk_vma.cpp (VMA is C++ only).
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -408,19 +411,31 @@ static int create_device(void) {
         if (!vk_caps_gpl(&c->gpl, &gp)) { *gpl_link = NULL; n_ext -= 2; }
     }
     const VkPhysicalDeviceFeatures *h = &c->f2.features;
-    const char *miss = NULL;
-    if (!c->f12.timelineSemaphore) miss = "timelineSemaphore";
-    else if (!c->f13.dynamicRendering) miss = "dynamicRendering";
-    else if (!c->f13.synchronization2) miss = "synchronization2";
-    else if (!h->shaderStorageImageWriteWithoutFormat) miss = "shaderStorageImageWriteWithoutFormat";
-    else if (!c->clip.depthClipControl) miss = "depthClipControl";
-    else if (!h->shaderInt64) miss = "shaderInt64";
-    else if (!h->samplerAnisotropy) miss = "samplerAnisotropy";
-    else if (!h->independentBlend) miss = "independentBlend";
     // No pipeline has a geometry stage (the translator makes vertex, fragment and compute shaders); the feature guards
     // fragment shaders that read the primitive id or layer, which MoltenVK gives Metal shaders without it.
-    else if (!h->geometryShader && !portability) miss = "geometryShader";
-    else if (!h->textureCompressionBC) miss = "textureCompressionBC";
+    const struct { int ok; const char *name; } req[] = {
+        {c->f12.timelineSemaphore, "timelineSemaphore"},
+        {c->f13.dynamicRendering, "dynamicRendering"},
+        {c->f13.synchronization2, "synchronization2"},
+        {h->shaderStorageImageWriteWithoutFormat, "shaderStorageImageWriteWithoutFormat"},
+        {c->clip.depthClipControl, "depthClipControl"},
+        {h->shaderInt64, "shaderInt64"},
+        {h->samplerAnisotropy, "samplerAnisotropy"},
+        {h->independentBlend, "independentBlend"},
+        {h->geometryShader || portability, "geometryShader"},
+        {h->textureCompressionBC, "textureCompressionBC"},
+    };
+    const char *miss = NULL;
+    for (size_t i = 0; i < sizeof req / sizeof *req && !miss; i++) {
+        if (req[i].ok) continue;
+#if defined(__APPLE__) && TARGET_OS_SIMULATOR
+        // The iOS Simulator's Metal device reports GPU family Apple 2 only, so MoltenVK hides features the Mac's GPU
+        // underneath runs (docs/ios.md): the Simulator goes on without them, to show how far the game gets.
+        rt_log("vk: %s lacks %s (the iOS Simulator reports a reduced GPU): going on", g_vk.props.deviceName, req[i].name);
+        continue;
+#endif
+        miss = req[i].name;
+    }
     if (miss) { rt_log("vk: required feature missing on %s: %s", g_vk.props.deviceName, miss); free(c); return 0; }
     if (!h->geometryShader) rt_log("vk: %s has no geometryShader feature (a portability implementation): going on", g_vk.props.deviceName);
     if (!c->fault.deviceFault) g_vk.has_device_fault = 0;   // vkGetDeviceFaultInfoEXT needs the feature, not just the extension

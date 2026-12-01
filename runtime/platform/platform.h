@@ -34,6 +34,11 @@ void plat_thread_detach(PlatThread *t);   // frees t; the thread runs on
 // thread runs what plat_main_run gives it meanwhile. plat_main_run returns at once; fn may run forever.
 _Noreturn void plat_main_handoff(int (*body)(int argc, char **argv), int argc, char **argv);
 void plat_main_run(void (*fn)(void *arg), void *arg);
+// iOS (platform/ios.c): the app's Documents stand for the folder of the executable (plat_exe_path), and
+// plat_ios_prepare, first thing in main, links the bundle's game files there. plat_ios_root: that folder, NULL off iOS
+// or before.
+int plat_ios_prepare(void);
+const char *plat_ios_root(void);
 #endif
 // Restricts t (NULL: the calling thread) to the logical processors in mask (bit n = processor n of the first group).
 // Returns the previous mask, 0 on failure.

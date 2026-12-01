@@ -6,6 +6,13 @@
 // MTLCommandQueue.
 #pragma once
 #include "vk.h"
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+// The iOS Simulator's SDK has no MetalFX: there, as off Apple platforms, the stubs below say it is unavailable.
+#if defined(__APPLE__) && !TARGET_OS_SIMULATOR
+#define AC_METALFX 1
+#endif
 
 typedef struct {
     VkImage image;
@@ -25,7 +32,7 @@ typedef struct {
     int hdr;                     // color is linear scene light (auto exposure), else 0..1 (tonemapped)
 } MetalFxEval;
 
-#ifdef __APPLE__
+#ifdef AC_METALFX
 #ifdef __cplusplus
 extern "C" {
 #endif

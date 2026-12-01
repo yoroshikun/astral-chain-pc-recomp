@@ -179,6 +179,44 @@ VMA_FETCH = ('https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/VulkanM
 VMA_LOCAL = ROOT / 'toolchain' / 'vma'
 
 
+# --target ios-sim / ios (docs/ios.md): the iOS Simulator or an iPhone / iPad, built on the Mac with Xcode's SDKs. The
+# dependencies are static libraries in toolchain/<target> (tools/build_deps_ios.sh), MoltenVK in place of the Vulkan
+# loader. iOS 17: os_sync_wait_on_address. A14 / M1 is the oldest GPU with BC textures, which the renderer needs.
+IOS_TARGETS = {
+    'ios-sim': ('iphonesimulator', 'arm64-apple-ios17.0-simulator', '-mcpu=apple-m1'),
+    'ios': ('iphoneos', 'arm64-apple-ios17.0', '-mcpu=apple-a14'),
+}
+IOS_FRAMEWORKS = ['CoreFoundation', 'CoreText', 'Foundation', 'IOKit', 'UIKit', 'Metal', 'QuartzCore', 'IOSurface',
+                  'CoreGraphics', 'AVFoundation', 'AudioToolbox', 'CoreAudio', 'CoreHaptics', 'CoreMotion',
+                  'GameController', 'OpenGLES', 'UniformTypeIdentifiers', 'CoreVideo', 'CoreMedia',
+                  'CoreBluetooth']   # the runtime's, SDL3's (with its camera and HIDAPI's Bluetooth) and MoltenVK's
+IOS = None   # the --target name when it is one of IOS_TARGETS
+
+
+def set_ios(target):
+    """Compile and link for an IOS_TARGETS entry instead of macOS."""
+    global IOS, LINK_FLAGS, LINK_LIBS
+    IOS = target
+    sdk_name, triple, cpu = IOS_TARGETS[target]
+    sdk = subprocess.run(['xcrun', '--sdk', sdk_name, '--show-sdk-path'], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    deps = ROOT / 'toolchain' / target
+    if not (deps / 'lib' / 'libMoltenVK.a').is_file():
+        sys.exit(f'{deps / "lib" / "libMoltenVK.a"} not found: run tools/build_deps_ios.sh '
+                 f'{"sim" if target == "ios-sim" else "device"}')
+    for flags in (GEN_FLAGS, RT_FLAGS):
+        flags[flags.index('-mcpu=apple-m1')] = cpu
+        flags[flags.index('-mmacosx-version-min=14.4')] = f'--target={triple}'
+        flags += ['-isysroot', cmd_arg(sdk)]
+    # The iOS headers first: SDL3 and Vulkan of the libraries linked below, not Homebrew's macOS ones (which stay on
+    # the path for vk_mem_alloc.h).
+    RT_FLAGS.insert(RT_FLAGS.index(f'-I{BREW / "include"}'), f'-I{cmd_path(deps / "include")}')
+    LINK_FLAGS = [f'--target={triple}', '-isysroot', cmd_arg(sdk), "'-Wl,-rpath,@executable_path'",
+                  '"-Wl,-map,$builddir/totk.map"']
+    LINK_LIBS = [f'-L{cmd_path(deps / "lib")}', '-lMoltenVK', '-lSDL3', '-lopus', '-lvpx', '-lzstd', '-lc++'] + \
+                [f'-framework {f}' for f in IOS_FRAMEWORKS + (['MetalFX'] if target == 'ios' else [])]   # no MetalFX in the Simulator
+
+
 def vma_include():
     """The directory holding vk_mem_alloc.h: the system's, else toolchain/vma, fetched there on first use."""
     if (VMA_INCLUDE / 'vk_mem_alloc.h').is_file():
@@ -330,9 +368,10 @@ RUNTIME = ROOT / 'runtime'   # --runtime: a copy of runtime/ lets a task build w
 
 def other_os(name):
     """A runtime file for another OS: Win32 ones (*_win.*, platform/win32.c, totk.rc) off Windows, the SDL window's
-    (*_sdl.*) on Windows, platform/linux.c off Linux and platform/macos*.c / *.mm off macOS."""
+    (*_sdl.*) on Windows, platform/linux.c off Linux and platform/macos*.c, ios.c / *.mm off Apple systems (ios.c is
+    empty but on iOS)."""
     stem = name.rsplit('.', 1)[0]
-    darwin = stem in ('macos', 'macos_mem', 'macos_posix') or name.endswith('.mm')
+    darwin = stem in ('macos', 'macos_mem', 'macos_posix', 'ios') or name.endswith('.mm')
     if WIN:
         return stem.endswith('_sdl') or name == 'linux.c' or darwin
     if MAC:
@@ -958,9 +997,17 @@ def main():
     ap.add_argument('--lto-jobs', type=int, help='ThinLTO backend threads at link (default: the compile jobs)')
     ap.add_argument('--release-opt', action='store_true',
                     help='what the installer builds with: --lto thin --pgo-use auto')
+    ap.add_argument('--target', choices=['host'] + list(IOS_TARGETS), default='host',
+                    help='host (default), or on a Mac ios-sim (the iOS Simulator) or ios (iPhone / iPad): '
+                         'build/<target>-<version> then holds the executable tools/package_ios.py bundles')
     args = ap.parse_args()
     if not MAC:   # x86-64 levels; every Apple Silicon Mac has the M1's instruction set
         set_cpu(args.cpu)
+    if args.target != 'host':
+        if not MAC:
+            sys.exit(f'--target {args.target} builds on a Mac only (Xcode\'s iOS SDKs)')
+        set_ios(args.target)
+        args.out = args.out or ROOT / 'build' / f'{args.target}-{args.version}'
     if args.release_opt:
         args.lto = args.lto or 'thin'
         args.pgo_use = args.pgo_use or 'auto'

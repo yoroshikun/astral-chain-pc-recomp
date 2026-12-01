@@ -28,6 +28,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if TARGET_OS_IPHONE
+#define SDL_MAIN_HANDLED   // main below starts UIKit itself, through SDL_RunApp
+#include <SDL3/SDL_main.h>
+#endif
+
 #include "cfg.h"
 #include "host.h"
 #include "platform/platform.h"
@@ -626,8 +634,18 @@ static int main_body(int argc, char **argv) {
 
 // macOS runs AppKit (the window) on the first thread only: the program runs on a thread of its own (platform.h). The
 // guest address space is claimed before that thread's stack is mapped.
+#if TARGET_OS_IPHONE
+static int ios_main(int argc, char **argv) { plat_main_handoff(main_body, argc, argv); }
+#endif
+
 int main(int argc, char **argv) {
-#ifdef __APPLE__
+#if TARGET_OS_IPHONE
+    // UIKit's application (SDL_RunApp) owns the first thread; it calls ios_main from its run loop once the app has
+    // launched, and the first thread then serves plat_main_run as on macOS.
+    if (!plat_ios_prepare()) rt_logf("ios: no data folder; the game's files will not be found\n");
+    mem_init();
+    return SDL_RunApp(argc, argv, ios_main, NULL);
+#elif defined(__APPLE__)
     mem_init();
     plat_main_handoff(main_body, argc, argv);
 #else
