@@ -1,10 +1,29 @@
 # iOS port work
 
-Status: the game boots in the iOS Simulator but draws nothing there; no device build has run yet. On 2026-12-01
-the macOS port, built for the iOS Simulator (iOS 27.0, iPad Pro 13-inch (M5)) with the player's files in the app,
-launched, translated its 533 shaders with the Mac's translator, started the guest and played its audio for over
-5,400 frames at the 60 fps patch. The screen stays black because the Simulator's GPU cannot run the renderer's
-pipelines (below).
+Status: the game runs on an iPhone. On 2026-12-01 an iPhone Air (A19 Pro, iOS 27) played the title movies and the
+title screen at a mean of 58.9 fps over the first minute, with on-screen controls and the in-game menu. The iOS
+Simulator boots the game too but draws nothing (below).
+
+## Build and run on a device
+
+```sh
+tools/build_deps_ios.sh device                                 # -> toolchain/ios
+.venv/bin/python tools/build_game.py --target ios              # -> build/ios-v101/astralchain
+.venv/bin/python tools/package_ios.py --target ios --no-romfs --state <mac build of this branch> \
+    --bundle-id <id> --sign "Apple Development: ..." --profile <profile>.mobileprovision
+xcrun devicectl device install app --device <udid> build/ios-v101/AstralChain.app
+# once: the RomFS into the app's Documents, which survives reinstalls (about 6 minutes over USB)
+xcrun devicectl device copy to --device <udid> --domain-type appDataContainer --domain-identifier <id> \
+    --source build/extracted/v101/romfs --destination Documents/romfs
+xcrun devicectl device process launch --device <udid> --console <id>
+```
+
+Without `--no-romfs` the RomFS goes inside the app (9.7 GB, about 5 minutes per install). The profile must grant
+`increased-memory-limit` and `extended-virtual-addressing`. Xcode's automatic signing makes one: build any app with
+that bundle id, `ios.entitlements` as its entitlements and `-allowProvisioningUpdates`. `--state` names a Mac build
+of the same branch that ran once (its boot prewarm translates the 533 stored shaders): the iPhone starts no
+translator, and its shader cache keys equal the Mac's because both report `f64=0 sbuf=16 sg=32,32,32 gather=8
+fragment-contract`.
 
 ## Build and run in the Simulator
 
@@ -48,29 +67,21 @@ pipelines then fail, so nothing is drawn. Making the Simulator draw would need p
 decoding BC textures, and translated shaders without 64-bit integers. Devices with an A14 or newer (Apple 7+) have
 all three, so this is a Simulator limit only.
 
-## What a device needs
+## Address space on a device
 
-1. **Address space, the blocker.** Guest addresses equal host addresses, and the lifted code holds absolute
-   addresses: the modules sit at 0x70_0000_0000 (448 GiB, `recomp/layout.py`), followed by the kernel region and
-   the host-function window up to 0x73_0000_0000 (`runtime/host.h`). XNU caps an iOS process at
-   `MACH_VM_JUMBO_ADDRESS` = 63 GiB even with `extended-virtual-addressing` or `increased-memory-limit`. Beyond that
-   needs `com.apple.kernel.large-file-virtual-addressing`, which is Apple-private (`osfmk/mach/arm/vm_param.h`,
-   `osfmk/vm/vm_map.c` `vm_map_range_configure`, `bsd/kern/kern_exec.c`). The jumbo map also leaves free only the
-   default range (about 4-15.5 GiB, less the shared region) and one random 10 GiB data range. Other ports measured
-   about 13 GiB usable ([ScarletNX #561](https://github.com/scarletnx/ScarletNX/pull/561),
-   [LAS Recomp #238](https://github.com/peiikai/LASRecomp/pull/238)).
+XNU's source caps an iOS process at 63 GiB (`MACH_VM_JUMBO_ADDRESS`). The iPhone Air on iOS 27 differs: with the two
+memory entitlements, a probe app found everything below 448 GiB taken (the shared region, a data range, the GPU
+carve-out) and 448-512 GiB free. That is the window the macOS layout uses, so the guest keeps its fixed addresses.
+The alias region is capped at 16 GiB there (`memory.c`), and guest threads get 64 MiB host stacks instead of 256
+(`kernel.c`), so the threads' stacks fit beside the guest. Other devices and iOS versions are not checked.
 
-   The guest needs a new layout below about 15 GiB: the recompiler emits another `FIRST_BASE`, and the RomFS address
-   the game parses (`ROMFS_BASES`, a constant in the game's code) is patched or relocated with it. The guest also
-   needs much less room: today the RomFS window takes 9.6 GiB of address space, the stack and heap block 6 GiB and
-   the alias region at least 8 GiB, against the 3.3 GiB the game maps. LAS Recomp's approach is a runtime-chosen base
-   (`DYN_BASE`, `plat_place_guest` walking the map for a gap). That needs the lifter to add a base to every absolute
-   address.
-2. **Shaders without a child process.** iOS starts no programs. Either every shader is in the bundled cache under
-   the device's own cache keys (host options differ per GPU: the Simulator's gave `f64=0 sg=1,1,1`), or the
-   translator is built with .NET NativeAOT as a static library for `ios-arm64` and called in process.
-3. **Signing.** `runtime/platform/ios.entitlements` asks for `increased-memory-limit` (any team) and
-   `extended-virtual-addressing` (paid teams). `package_ios.py --target ios --sign <identity> --profile
-   <profile>` signs. This Mac has only a Developer ID certificate, which cannot sign for devices.
-4. **Lifecycle and input.** Stop rendering in the background (iOS kills GPU work there), add touch controls, and
-   save on `applicationWillResignActive`. Game controllers already come through SDL3's GameController support.
+## Controls
+
+`touch.c` draws a Switch controller over the game while no gamepad is connected (setting `touch_controls`: auto, 1,
+0). It has two sticks, the face buttons, the D-pad, L/R/ZL/ZR, the stick clicks, Minus, Plus, and "=", which opens
+the in-game menu. While the menu is open, a finger works it as the mouse. Gamepads come through SDL3.
+
+## Open
+
+- Lifecycle: stop rendering in the background (iOS kills GPU work there) and save when the app is left.
+- The layout of the controls is a first guess, made without trying it in play.
