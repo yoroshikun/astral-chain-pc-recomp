@@ -734,10 +734,6 @@ static void stamp_page(uint64_t a, uint32_t g) {
     reg_last[a >> REG_SHIFT] = ww_ep;
 }
 
-static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g) {
-    for (uint64_t a = lo; a < hi; a += 1ull << GEN_PAGE_SHIFT) stamp_page(a, g);
-}
-
 static uint32_t *gpu_slot(uint64_t page_addr, int create) {
     uint64_t ci = page_addr >> GEN_CHUNK_SHIFT;
     if (ci >= GEN_CHUNKS) return NULL;
@@ -749,16 +745,31 @@ static uint32_t *gpu_slot(uint64_t page_addr, int create) {
     return &gpu_chunk[ci][(page_addr >> GEN_PAGE_SHIFT) & (GEN_PER_CHUNK - 1)];
 }
 
-// gen_lock held exclusively; GPU writes never drive the region maxima the mirror sync and the freeze pass read.
-static void stamp_gpu_page(uint64_t a, uint32_t g) {
-    uint32_t *s = gpu_slot(a, 1);
-    if (!s) return;
-    *s = g;
-    gpu_reg_max[a >> REG_SHIFT] = g;
-}
-
-static void stamp_gpu_range(uint64_t lo, uint64_t hi, uint32_t g) {
-    for (uint64_t a = lo; a < hi; a += 1ull << GEN_PAGE_SHIFT) stamp_gpu_page(a, g);
+// Page-aligned contiguous writes share a generation. Each 2 MiB region fits in a single
+// generation chunk, so fill consecutive page entries and publish the region maximum once.
+static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g, int gpu) {
+    if (hi > RT_ADDRESS_LIMIT) hi = RT_ADDRESS_LIMIT;
+    if (hi - lo == (1ull << GEN_PAGE_SHIFT)) {
+        if (gpu) {
+            *gpu_slot(lo, 1) = g;
+            gpu_reg_max[lo >> REG_SHIFT] = g;
+        } else stamp_page(lo, g);
+        return;
+    }
+    for (uint64_t a = lo; a < hi;) {
+        uint64_t region = a >> REG_SHIFT;
+        uint64_t end = (region + 1) << REG_SHIFT;
+        if (end > hi) end = hi;
+        uint32_t *pages = gpu ? gpu_slot(a, 1) : gen_slot(a, 1);
+        size_t count = (size_t)((end - a) >> GEN_PAGE_SHIFT);
+        for (size_t i = 0; i < count; i++) pages[i] = g;
+        if (gpu) gpu_reg_max[region] = g;
+        else {
+            reg_max[region] = g;
+            reg_last[region] = ww_ep;
+        }
+        a = end;
+    }
 }
 
 // ---------------------------------------------------------------- needed pages (AC_WATCH_USED)
@@ -890,7 +901,7 @@ void vk_guest_written(uint64_t addr, uint64_t size) {
     if (!size || nvn_gpu_only(addr)) return;
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
     plat_mutex_lock(&gen_lock);
-    stamp_range(lo, hi, ++gen_now);
+    stamp_range(lo, hi, ++gen_now, 0);
     plat_mutex_unlock(&gen_lock);
 }
 
@@ -1336,7 +1347,7 @@ static void gpu_written(uint64_t addr, uint64_t size, int hold) {
     if (size && !nvn_gpu_only(addr)) {   // the GPU domain: textures overlapping it re-upload, the mirror does not
         uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
         plat_mutex_lock(&gen_lock);
-        stamp_gpu_range(lo, hi, ++gen_now);
+        stamp_range(lo, hi, ++gen_now, 1);
         plat_mutex_unlock(&gen_lock);
     }
 }
