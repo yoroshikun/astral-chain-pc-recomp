@@ -749,6 +749,13 @@ static uint32_t *gpu_slot(uint64_t page_addr, int create) {
 // generation chunk, so fill consecutive page entries and publish the region maximum once.
 static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g, int gpu) {
     if (hi > RT_ADDRESS_LIMIT) hi = RT_ADDRESS_LIMIT;
+    if (hi - lo == (1ull << GEN_PAGE_SHIFT)) {
+        if (gpu) {
+            *gpu_slot(lo, 1) = g;
+            gpu_reg_max[lo >> REG_SHIFT] = g;
+        } else stamp_page(lo, g);
+        return;
+    }
     for (uint64_t a = lo; a < hi;) {
         uint64_t region = a >> REG_SHIFT;
         uint64_t end = (region + 1) << REG_SHIFT;
