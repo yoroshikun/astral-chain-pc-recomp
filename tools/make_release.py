@@ -437,14 +437,19 @@ def lifted_version():
              '(tools/extract.py, recomp/gen.py; docs/building.md)')
 
 
-def runtime_lib(out, llvm):
+def runtime_lib(out, llvm, gen=None, build_root=None):
     """Build libacrt.a (x86-64-v3) and libacrt-v2.a (x86-64-v2) with the folder's llvm/, and copy them, the headers
-    and the install-side sources into runtime/."""
-    version = lifted_version()
-    gen = MAIN_ROOT / 'generated' / version
+    and the install-side sources into runtime/. gen: the generated/<version> folder whose layout.h and patches.h the
+    library reads (default the lifted game's; tools/ci_build.py passes a placeholder one); build_root: where the two
+    builds go (default build/release-check)."""
+    if gen is None:
+        gen = MAIN_ROOT / 'generated' / lifted_version()
+    version = gen.name
+    build_root = build_root or MAIN_ROOT / 'build' / 'release-check'
     rt = out / 'runtime'
+    rt.mkdir(parents=True, exist_ok=True)
     for cpu, name in (('v3', 'libacrt.a'), ('v2', 'libacrt-v2.a')):
-        build = MAIN_ROOT / 'build' / 'release-check' / f'rtlib-{cpu}'
+        build = build_root / f'rtlib-{cpu}'
         run([sys.executable, ROOT / 'tools' / 'build_game.py', '--make-runtime-lib', '--skip-ui-catalogs',
              '--toolchain', llvm, '--cpu', cpu, '--version', version, '--deps', out / 'runtime' / 'deps',
              '--ninja', out / 'bin' / 'ninja.exe', '--gen', gen, '--out', build],

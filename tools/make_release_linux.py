@@ -404,16 +404,21 @@ def build_bin(out, llvm, sysroot):
 
 # ---- runtime/ ----------------------------------------------------------------------------------------------------------
 
-def runtime_lib(out, llvm, sysroot):
-    """libacrt.a (x86-64-v3) and libacrt-v2.a (x86-64-v2), so a machine without AVX2 can install too."""
-    version = mr.lifted_version()
+def runtime_lib(out, llvm, sysroot, gen=None, build_root=None):
+    """libacrt.a (x86-64-v3) and libacrt-v2.a (x86-64-v2), so a machine without AVX2 can install too. gen and
+    build_root as for make_release.runtime_lib (default the lifted game's generated/ and build/release-linux-check)."""
+    if gen is None:
+        gen = MAIN_ROOT / 'generated' / mr.lifted_version()
+    version = gen.name
+    build_root = build_root or CHECK
     rt = out / 'runtime'
+    rt.mkdir(parents=True, exist_ok=True)
     for cpu, name in (('v3', 'libacrt.a'), ('v2', 'libacrt-v2.a')):
-        build = CHECK / f'rtlib-{cpu}'
+        build = build_root / f'rtlib-{cpu}'
         shutil.rmtree(build, ignore_errors=True)
         run([sys.executable, ROOT / 'tools' / 'build_game.py', '--make-runtime-lib', '--skip-ui-catalogs',
              '--toolchain', llvm, '--sysroot', sysroot, '--cpu', cpu, '--deps', out / 'runtime' / 'deps',
-             '--ninja', out / 'bin' / 'ninja', '--version', version, '--gen', MAIN_ROOT / 'generated' / version,
+             '--ninja', out / 'bin' / 'ninja', '--version', version, '--gen', gen,
              '--out', build])
         shutil.copy2(build / 'libacrt.a', rt / name)
     for p in mr.runtime_files():

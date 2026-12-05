@@ -1,0 +1,162 @@
+# Build checks for the Windows x64 and Linux x86_64 releases, without game files (CONTRIBUTING.md: no game content,
+# keys or generated game code anywhere in the repository or its CI). tools/ci_build.py builds what each release builds
+# from the same pinned downloads, up to where the release needs the lifted game: the toolchain and deps, the runtime
+# library at x86-64-v3 and v2 (against a placeholder generated/ folder), hactool and the shader translator. The checks
+# job runs the repository's tests that need no game files. Nothing is published; no secrets.
+name: x86 builds
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main, port/macos-arm64]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-builds-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_SDK: "10.0.404"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  checks:
+    name: Checks (content, catalogs, tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: tools/requirements-py314.txt
+      - run: pip install -r tools/requirements-py314.txt
+      - name: No game content, keys or generated code
+        run: python tools/check_content.py
+      - name: Every Python file compiles
+        run: python -m compileall -q -x 'tools/vendor/' recomp tools installer tests
+      - name: Text catalogs are current
+        run: python tools/ui_text_catalogs.py --check
+      - name: Tests without game files
+        env:
+          CC: clang
+        run: |
+          set -e
+          for t in ui_text_catalogs_test pack_shader_cache_test spin_waits_test installer_test dlc_check flags_check excl_mt; do
+            echo "::group::$t"
+            python tests/$t.py
+            echo "::endgroup::"
+          done
+
+  windows:
+    name: Windows x64 (llvm-mingw)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: "3.14"   # tarfile reads the MSYS2 .zst packages (tools/make_release.py)
+          cache: pip
+          cache-dependency-path: tools/requirements-py314.txt
+      - run: pip install -r tools/requirements-py314.txt
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73   # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK }}
+      # The runner carries newer SDKs, which dotnet would pick over the one installed above
+      - name: Pin the .NET SDK
+        run: |
+          @{ sdk = @{ version = $env:DOTNET_SDK; rollForward = 'latestPatch' } } | ConvertTo-Json | Set-Content global.json
+          Get-Content global.json
+      # The scripts expect MSYS2 at C:\msys64 (the runner's own): UCRT64 gcc and make for hactool, glslc and
+      # spirv-tools for the FSR 3 headers the runtime build compiles (tools/ffx_sdk.py)
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c   # v2.34.0
+        with:
+          msystem: UCRT64
+          release: false
+          update: true
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-spirv-tools
+      # Downloads only: each is checked against its pinned sha256 when used, so a stale cache cannot change the build
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: |
+            toolchain/release-dl
+            toolchain/ffx-sdk
+            ~/.nuget/packages
+          key: x86-windows-dl-${{ hashFiles('tools/make_release.py', 'tools/ffx_sdk.py', 'tools/xlate/**') }}
+          restore-keys: x86-windows-dl-
+      - name: Build
+        run: python tools/ci_build.py windows --out build/ci
+      - name: Installer window selftest
+        if: ${{ !cancelled() }}
+        run: python -m installer.gui --selftest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        if: failure()
+        with:
+          name: windows-build-logs
+          path: |
+            build/ci/hactool-src/build.log
+            build/ci/rtlib/*/.ninja_log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  linux:
+    name: Linux x86_64 (LLVM, Steam Runtime sniper)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      AC_RELEASE_CACHE: ${{ github.workspace }}/build/release-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: tools/requirements-py314.txt
+      - run: pip install -r tools/requirements-py314.txt
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73   # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK }}
+      - name: Pin the .NET SDK
+        run: |
+          printf '{"sdk": {"version": "%s", "rollForward": "latestPatch"}}\n' "$DOTNET_SDK" > global.json
+          cat global.json
+      - name: Shader compiler for the FSR 3 headers
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends glslc spirv-tools
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: |
+            build/release-cache/dl
+            toolchain/ffx-sdk
+            ~/.nuget/packages
+          key: x86-linux-dl-${{ hashFiles('tools/make_release.py', 'tools/make_release_linux.py', 'tools/ffx_sdk.py', 'tools/xlate/**') }}
+          restore-keys: x86-linux-dl-
+      - name: Build
+        run: python tools/ci_build.py linux --out build/ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        if: failure()
+        with:
+          name: linux-build-logs
+          path: |
+            build/ci/hactool-src/build.log
+            build/ci/rtlib/*/.ninja_log
+          if-no-files-found: ignore
+          retention-days: 7

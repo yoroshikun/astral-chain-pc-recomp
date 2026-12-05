@@ -330,6 +330,13 @@ Before a commit:
   `git config core.hooksPath .githooks` runs it before each local commit.
 - `build\v101\astralchain.exe --selftest`: layout, dispatch table and host-function registry, without game files.
 
+On every pull request and every push to `main` and `port/macos-arm64`, CI (`.github/workflows/x86-builds.yml`) runs the
+tests that need no game files and builds what the Windows x64 and Linux x86_64 releases build up to the point where
+they need the lifted game: the release toolchain and deps from their pinned downloads, `libacrt.a` at x86-64-v3 and v2,
+hactool and the shader translator (`tools/ci_build.py windows|linux`, which calls the release scripts' own functions).
+The runtime library compiles against a placeholder `generated/` folder (`tools/ci_build.py stub-gen DIR`: real patch
+sets, made-up module sizes), so it shows that the runtime compiles. It is not a release library.
+
 A change to the host's texts (`runtime/ui_text.*`, `lang/*.po`, `tools/ui_text_catalogs.py`) passes
 `.venv\Scripts\python tools\ui_text_catalogs.py --check`, `tests\ui_text_catalogs_test.py` (the tool's rules, no game
 files) and `astralchain.exe --probe-services`, which needs the
