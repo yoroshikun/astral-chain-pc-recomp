@@ -20,12 +20,24 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+// iOS: the fingers belong to the on-screen controls and the menu (touch.h), and SDL makes no mouse of them. Elsewhere
+// a touchscreen stays SDL's mouse, as before the iOS port (the Steam Deck's screen, a touch laptop), and only the
+// on-screen controls, when AC_TOUCH_CONTROLS = 1 turns them on, read the fingers.
+#if TARGET_OS_IPHONE
+#define FINGERS_OWNED 1
+#else
+#define FINGERS_OWNED 0
+#endif
 
 #include "cfg.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "input.h"
 #include "input_sdl.h"
+#include "touch.h"
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
@@ -181,6 +193,42 @@ static void handle(const SDL_Event *e) {
     input_sdl_event(e);
     menu_sdl_event(e);
     switch (e->type) {
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED: {
+        // On-screen controls (touch.h), or with the menu open the menu's mouse: SDL makes no mouse of the fingers
+        // (window_main), so a tap is never a mouse button the game is bound to.
+        // Only a screen's fingers: a Mac's trackpad reports its fingers too (indirect), which are the mouse already.
+        if (SDL_GetTouchDeviceType(e->tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
+        int down = e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION;
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(g_win, &w, &h);
+        if (FINGERS_OWNED && menu_is_open()) {
+            static SDL_FingerID menu_finger;
+            touch_release_all();   // what a finger held when the menu opened is let go
+            if (e->type == SDL_EVENT_FINGER_DOWN && !menu_finger) menu_finger = e->tfinger.fingerID;
+            if (e->tfinger.fingerID != menu_finger) break;
+            // the menu takes swapchain pixels, as menu_sdl_event converts the mouse: window points x density x
+            // the present scale (the swapchain need not have the window's pixels)
+            int pw = 0, ph = 0;
+            SDL_GetWindowSize(g_win, &pw, &ph);
+            float d = (float)(gfx_window_sdl_density() * gfx_window_present_scale());
+            menu_event_mouse_pos(e->tfinger.x * pw * d, e->tfinger.y * ph * d);
+            if (e->type != SDL_EVENT_FINGER_MOTION) menu_event_mouse_button(0, down);
+            if (!down) menu_finger = 0;
+        } else if (touch_active() && h > 0) {
+            touch_finger(e->tfinger.fingerID, e->tfinger.x, e->tfinger.y, (float)w / h, down);
+        }
+        break;
+    }
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        touch_release_all();
+        gfx_window_background(1);
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        gfx_window_background(0);
+        break;
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) gfx_window_f12();
         if (e->key.scancode == SDL_SCANCODE_F11 && !e->key.repeat) {
@@ -229,6 +277,9 @@ static void window_main(void *arg) {
     g_window_tid = plat_thread_id();
     SDL_SetHint(SDL_HINT_APP_ID, "astralchain");   // Wayland's app id: the desktop file and the taskbar match it
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
+#if FINGERS_OWNED
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");   // fingers go to the on-screen controls (touch.h), not the mouse
+#endif
     g_video_ok = SDL_Init(SDL_INIT_VIDEO);
     if (!g_video_ok) rt_log("gfx: SDL video init failed (%s)", SDL_GetError());
     // SDL's Vulkan queries need its Vulkan loader, which a window would load at creation: the instance and the device

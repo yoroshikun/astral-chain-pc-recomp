@@ -25,8 +25,13 @@
 #include <errno.h>
 #include <execinfo.h>
 #include <dlfcn.h>
+#include <TargetConditionals.h>
 #include <mach/mach.h>
+#if TARGET_OS_IPHONE
+#include <mach/vm_map.h>
+#else
 #include <mach/mach_vm.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -37,6 +42,35 @@
 #include <unistd.h>
 
 #include "platform.h"
+
+#if TARGET_OS_IPHONE
+// iOS's SDK withholds mach_vm.h. On arm64 the vm_map.h calls take the same 64-bit addresses and sizes.
+static inline kern_return_t mach_vm_allocate(vm_map_t t, mach_vm_address_t *a, mach_vm_size_t n, int flags) {
+    vm_address_t at = (vm_address_t)*a;
+    kern_return_t r = vm_allocate(t, &at, (vm_size_t)n, flags);
+    *a = at;
+    return r;
+}
+static inline kern_return_t mach_vm_deallocate(vm_map_t t, mach_vm_address_t a, mach_vm_size_t n) {
+    return vm_deallocate(t, (vm_address_t)a, (vm_size_t)n);
+}
+static inline kern_return_t mach_vm_remap(vm_map_t t, mach_vm_address_t *a, mach_vm_size_t n, mach_vm_offset_t mask,
+                                          int flags, vm_map_t src_t, mach_vm_address_t src, boolean_t copy,
+                                          vm_prot_t *cur, vm_prot_t *maxp, vm_inherit_t inh) {
+    vm_address_t at = (vm_address_t)*a;
+    kern_return_t r = vm_remap(t, &at, (vm_size_t)n, (vm_address_t)mask, flags, src_t, (vm_address_t)src, copy, cur,
+                               maxp, inh);
+    *a = at;
+    return r;
+}
+static inline kern_return_t mach_vm_read_overwrite(vm_map_t t, mach_vm_address_t a, mach_vm_size_t n,
+                                                   mach_vm_address_t to, mach_vm_size_t *got) {
+    vm_size_t g = 0;
+    kern_return_t r = vm_read_overwrite(t, (vm_address_t)a, (vm_size_t)n, (vm_address_t)to, &g);
+    *got = g;
+    return r;
+}
+#endif
 
 #define PG 4096ull
 #define PS_LIMIT (1ull << 39)
@@ -521,10 +555,11 @@ static int own_fault(uint64_t a, int access) {
 
 static void fault_handler(int sig, siginfo_t *si, void *ucv) {
     ucontext_t *u = ucv;
-    // plat_intr_continue (platform.h): sigreturn restores every register, so only pc changes.
+    // plat_intr_continue (platform.h): sigreturn restores every register, so only pc and sp change.
     if (sig == SIGTRAP && __darwin_arm_thread_state64_get_pc(u->uc_mcontext->__ss) == (uintptr_t)plat_intr_continue) {
-        uint64_t to = *(const uint64_t *)(uintptr_t)(__darwin_arm_thread_state64_get_sp(u->uc_mcontext->__ss) -
-                                                     PLAT_INTR_SLOT);
+        uintptr_t sp = (uintptr_t)__darwin_arm_thread_state64_get_sp(u->uc_mcontext->__ss) + PLAT_INTR_FRAME;
+        uint64_t to = *(const uint64_t *)(sp - PLAT_INTR_SLOT);
+        __darwin_arm_thread_state64_set_sp(u->uc_mcontext->__ss, sp);
         __darwin_arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, (void *)(uintptr_t)to);
         return;
     }

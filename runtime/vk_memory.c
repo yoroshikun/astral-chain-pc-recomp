@@ -10,6 +10,9 @@
 // destruction) @ da35b83a (MIT, Copyright (c) 2026 Peiikai). MNG aliases host VM (mach_vm_remap) and protects pages
 // (fault handler); here virtual pools are a GPU-side page table over device-local memory and dirty pages come from
 // GetWriteWatch (mem_written_pages), so neither is needed.
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1109,7 +1112,9 @@ static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) { return ww_scan(lo
 // - GPU -> guest: the replay notes each GPU write into CPU-visible memory at record time (vk_mem_gpu_pending) and
 //   reports it at the fence (vk_gpu_written), which copies those bytes back into guest memory. Until then the CPU
 //   copies skip them: a page the CPU and the GPU both write keeps the GPU's bytes.
-// AC_SHADOW=1/0 forces the mode on or off; the default is on for Linux and Wine.
+// AC_SHADOW=1/0 forces the mode on or off; the default is on for Linux, Apple systems and Wine. On Apple systems
+// importing loses the device: the GPU writes into pages the write watch keeps read-only (GPU hang on an iPhone and on
+// an M6 Mac, new-game sequence, 2026-12-01).
 typedef struct { uint64_t lo, hi; } SRange;
 static PlatMutex shadow_lock = PLAT_MUTEX_INIT;   // after pool_lock; before gen_lock
 static PoolRec **stouch;                          // shadow_lock: pools resolved since the last sync
@@ -1153,7 +1158,21 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     plat_mutex_lock(&gen_lock);
     r->sgen = gen_now;   // the copy below holds every write stamped so far; later stamps are copied again
     plat_mutex_unlock(&gen_lock);
-    memcpy(r->smap, (const void *)(uintptr_t)r->import_lo, n);
+    if (vk_need_on) {
+        // Only the pages needed already (a pool made again over the same range): a page needed from now on is stamped
+        // newer than sgen by need_mark, so the sync copies it at its first use. The rest of the shadow is never
+        // touched, which on Apple's unified memory means never backed: at the title the pools span 2.6 GB, of which
+        // the GPU binds about 90 MB, and copying them whole put an iPhone over its app memory limit (docs/ios.md).
+        for (uint64_t a = r->import_lo; a < r->import_hi;) {
+            if (!need_has(a)) { a += 1ull << GEN_PAGE_SHIFT; continue; }
+            uint64_t b = a;
+            while (b < r->import_hi && need_has(b)) b += 1ull << GEN_PAGE_SHIFT;
+            memcpy(r->smap + (a - r->import_lo), (const void *)(uintptr_t)a, b - a);
+            a = b;
+        }
+    } else {
+        memcpy(r->smap, (const void *)(uintptr_t)r->import_lo, n);
+    }
     vmaFlushAllocation(c->vma, r->salloc, 0, n);
     plat_mutex_lock(&shadow_lock);
     s_live_n++, s_live_bytes += (int64_t)n;

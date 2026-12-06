@@ -44,6 +44,7 @@ extern "C" {
 #include "input.h"
 #include "input_map.h"
 #include "mods.h"
+#include "touch.h"
 #include "perfmon.h"
 #include "platform/platform.h"
 #include "shader_progress.h"
@@ -1844,6 +1845,28 @@ static int boot_frame(const MenuTarget *t) {
     return ImGui::GetDrawData()->TotalVtxCount > 0;
 }
 
+// The on-screen controls (touch.h) over the game: translucent discs, brighter while held, and the sticks' knobs.
+static void touch_draw(const MenuTarget *t) {
+    if (!touch_active()) return;
+    TouchShape sh[32];
+    int n = touch_layout((float)t->width, (float)t->height, sh, 32);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *font = ImGui::GetFont();
+    for (int i = 0; i < n; i++) {
+        const TouchShape &s = sh[i];
+        ImU32 fill = s.pressed ? IM_COL32(255, 255, 255, 110) : IM_COL32(20, 20, 20, 70);
+        dl->AddCircleFilled(ImVec2(s.x, s.y), s.r, fill, 48);
+        dl->AddCircle(ImVec2(s.x, s.y), s.r, IM_COL32(255, 255, 255, 140), 48, s.r * 0.05f);
+        if (s.kind == TOUCH_STICK) {
+            dl->AddCircleFilled(ImVec2(s.kx, s.ky), s.r * 0.45f, IM_COL32(255, 255, 255, s.pressed ? 170 : 110), 32);
+        } else if (s.label) {
+            float size = s.r * 0.9f;
+            ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0, s.label);
+            dl->AddText(font, size, ImVec2(s.x - ts.x / 2, s.y - ts.y / 2), IM_COL32(255, 255, 255, 220), s.label);
+        }
+    }
+}
+
 extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot) {
     *shot = NULL;
     if (t->boot) return boot_frame(t);
@@ -1864,7 +1887,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             if (const char *f = cfg_get("AC_MENU_TEST_FOCUS")) opt_focus_key(f);
             set_open(1);
             open = true;
-        } else if (!g_perf_mode && !g_shader_text[0]) {
+        } else if (!g_perf_mode && !g_shader_text[0] && !touch_active()) {
             return 0;
         }
     }
@@ -1913,6 +1936,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     if (open) layout_menu(t->width, t->height, scale);
+    else touch_draw(t);
     perf_draw(t, scale);
     shader_draw(t, scale);
     ImGui::Render();

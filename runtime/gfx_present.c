@@ -49,6 +49,7 @@ static VkSurfaceKHR g_surface;
 static volatile int32_t g_dirty;               // the window was resized; swapchain stale
 static volatile int32_t g_restart;             // gfx_window_request_restart: closing the window starts the game again
 static volatile int32_t g_focused = 1;
+static volatile int32_t g_background;          // iOS: the app is not in front (gfx_window_background)
 static volatile int32_t g_focus_msgs;
 static PlatRMutex g_start_lock;       // gfx_window_start / vsync start
 static int g_started;
@@ -68,6 +69,30 @@ void gfx_window_focus_changed(int in) {
     rt_log("gfx: window %s the focus at %04d-%02d-%02d %02d:%02d:%02d local time", in ? "gained" : "lost",
            t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
 }
+
+// iOS: the app leaves the foreground (on) or comes back (off). A suspended app may not use the GPU: Metal fails what it
+// submits, which loses the device. pause.c stops the game at its next present and draws no repeats meanwhile; leaving
+// waits for that, up to 2 s (a save being written holds the pause back), and for the GPU's work in flight, as iOS
+// suspends the process once the window thread returns.
+void gfx_window_background(int on) {
+    if (plat_xchg32(&g_background, on) == on) return;
+    rt_log("gfx: the app %s", on ? "leaves the foreground" : "is in front again");
+    if (!on) {
+        gfx_window_mark_dirty();   // the layer may have been resized or its drawables released meanwhile
+        return;
+    }
+    uint64_t until = kern_now_ns() + 2000000000ull;
+    while (!kern_paused() && kern_now_ns() < until) plat_wait_ns(1000000);
+    VkCtx *c = vk_ctx();
+    if (c) {
+        vk_queue_lock();   // vkDeviceWaitIdle needs every queue externally synchronised; other threads submit too
+        vkDeviceWaitIdle(c->device);
+        vk_queue_unlock();
+    }
+    if (!kern_paused()) rt_log("gfx: the game was not stopped before the app left the foreground");
+}
+
+int gfx_window_in_background(void) { return g_background; }
 
 // F12 (the window thread of either back end): the gameplay HUD is hidden or shown again. The hud setting is switched
 // and saved, as F11 does fullscreen, so the menu's row agrees; the game's next present switches the patch set

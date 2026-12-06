@@ -1,6 +1,9 @@
 // Apple MetalFX Temporal Scaler over MoltenVK (VK_EXT_metal_objects).
-// Compiled only on macOS (Apple Silicon, macOS 14.4+) with Objective-C++ ARC (-fobjc-arc).
+// Compiled on macOS (Apple Silicon, macOS 14.4+) and iOS devices with Objective-C++ ARC (-fobjc-arc).
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && !TARGET_OS_SIMULATOR   // vk_metalfx.h AC_METALFX: the Simulator has no MetalFX
 
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
