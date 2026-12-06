@@ -51,7 +51,9 @@ runtime is libc++ from llvm-mingw. Such a build never reuses another build's gen
 
 Split build. --make-runtime-lib compiles only runtime/ into <out>/libacrt.a (what CI prebuilds). --runtime-lib PATH
 then compiles only the generated C and the install-time files (modules.c and INSTALL_SIDE, which bake the player's
-game hashes and version in) and links them with that library. The library holds no game-derived data.
+game hashes and version in) and links them with that library. The library holds no game-derived data and is built
+without the lifted game: --gen is ignored and no generated folder is on its include path (runtime/host.h RT_MAIN_BASE,
+RT_MAX_MODULES stand in for layout.h, and romfs.c checks them against it).
 
 Before compiling, tools/ui_text_catalogs.py updates runtime/ui_text_keys.inc, lang/messages.pot and lang/*.po against
 the English text (a changed English source marks its translations fuzzy, a new id is added untranslated: neither stops
@@ -396,8 +398,9 @@ def port_version():
 def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=None, make_lib=False):
     """build.ninja text, and the object lists per module. With prebuilt the generated objects already exist in
     out/obj and are link inputs without a compile edge. runtime_lib: a prebuilt library replaces the runtime objects
-    except INSTALL_SIDE. make_lib: build only that library, from the runtime objects except INSTALL_SIDE."""
-    inc = f'-I {cmd_path(RUNTIME)} -I {cmd_path(gen)}'
+    except INSTALL_SIDE. make_lib: build only that library, from the runtime objects except INSTALL_SIDE. gen None
+    (make_lib): no generated folder on the include path, so the library cannot depend on one."""
+    inc = f'-I {cmd_path(RUNTIME)}' + (f' -I {cmd_path(gen)}' if gen else '')
     vma = f'{cmd_path(DEPS / "include")} -I {cmd_path(DEPS / "include" / "vma")}' if DEPS else cmd_path(vma_include())
     imgui = cmd_path(RUNTIME / 'third_party' / 'imgui')
     rt_inc = f'{inc} -I {cmd_path(out)} -I {vma} -I {imgui}'   # romfs_config.h, vk_mem_alloc.h (+ deps headers), imgui.h
@@ -1013,7 +1016,7 @@ def main():
         if not tool.is_file():
             sys.exit(f'{tool} not found: install ' + ('MSYS2 UCRT64 clang, lld and ninja' if WIN else 'clang, lld and ninja')
                      + ' (docs/building.md)')
-    if not (gen / 'layout.json').is_file():
+    if not args.make_runtime_lib and not (gen / 'layout.json').is_file():
         sys.exit(f'{gen / "layout.json"} not found: run the generator first')
     major = clang_major()
     if args.gen_o1 or (major is not None and major < MIN_O2_CLANG):
@@ -1022,7 +1025,7 @@ def main():
             print(f'build_game: clang {major} miscompiles the video decoder at -O2: the generated code is built at -O1 '
                   f'(clang {MIN_O2_CLANG} or newer builds it at -O2)')
 
-    layout = read_layout(gen)
+    layout = [] if args.make_runtime_lib else read_layout(gen)   # the library needs no lifted game (runtime/host.h)
     names = [n for n, _, _ in layout]
     wanted = args.modules.split(',') if args.modules else names
     unknown = [m for m in wanted if m not in names]
@@ -1117,7 +1120,7 @@ def main():
     runtime_lib = args.runtime_lib.resolve() if args.runtime_lib else None
     if runtime_lib and not runtime_lib.is_file():
         sys.exit(f'{runtime_lib} not found: build it with --make-runtime-lib')
-    text, objs, exe = ninja_file(gen, out, mods, jobs, skip, pairs is not None, runtime_lib,
+    text, objs, exe = ninja_file(None if args.make_runtime_lib else gen, out, mods, jobs, skip, pairs is not None, runtime_lib,
                                  args.make_runtime_lib)
     write_if_changed(out / 'build.ninja', text)
 

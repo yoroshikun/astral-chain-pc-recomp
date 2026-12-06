@@ -78,9 +78,10 @@ def body(repo, run_id, server, sha):
         for a in builds + logs:
             url = f'{run_url}/artifacts/{a["id"]}'
             lines.append(f'| [{a["name"]}]({url}) | {a["size_in_bytes"] / 2**20:.1f} MiB | {a["expires_at"][:10]} |')
-        lines += ['', 'Downloads need a GitHub sign-in. Each build asset holds hactool, the shader translator and '
-                  '`libacrt.a` / `libacrt-v2.a` with `SHA256SUMS` and a README. The runtime libraries are built against '
-                  'a placeholder layout: they check the build and are not release libraries.']
+        lines += ['', 'Downloads need a GitHub sign-in. Each asset is a full release (the Windows setup zip, the '
+                  'Linux setup AppImage) with `SHA256SUMS`: no game files inside, the setup builds the game from the '
+                  "player's own. CI has no recorded shader variants, so these prepare each shader's default variant "
+                  'only.']
     elif overall == '⏳ running':
         lines += ['', 'Assets are listed here when the builds finish.']
     return '\n'.join(lines) + '\n'

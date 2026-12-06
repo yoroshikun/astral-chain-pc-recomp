@@ -1,7 +1,7 @@
 """Assemble the Linux release folder of docs/installer.md ("Linux release") and pack it as an AppImage.
 
     .venv/bin/python tools/make_release_linux.py --out build/release/Astral-Chain-Setup-linux \\
-        [--appimage build/release/Astral-Chain-Setup-x86_64.AppImage]
+        [--appimage build/release/Astral-Chain-Setup-x86_64.AppImage] [--shader-answers generated/shader-answers.bin]
     .venv/bin/python tools/make_release_linux.py --out build/release/Astral-Chain-Setup-linux --prove
 
 The same model as the Windows release (tools/make_release.py, whose download cache, unpacking and checks this reuses): the
@@ -31,7 +31,8 @@ The folder holds:
 
 --appimage packs the folder with appimagetool and the static type-2 runtime (no libfuse2 on the host). --prove compiles
 the generated C and links build/release-linux-check/astralchain with the folder's tools only, then runs the probes
-beside it. Like tools/make_release.py, both need one game version extracted and lifted first (generated/v101).
+beside it. As with tools/make_release.py, the folder and the AppImage need no game files and no lifted game (CI builds
+them); only --prove needs one game version extracted and lifted first (generated/v101), and --shader-answers is the same.
 Building the release needs CMake 3.22.1 or newer for SPIRV-Tools.
 
 The folder contains nothing derived from the game but tools/data/pgo/<version>.profdata, the profile the installer
@@ -404,12 +405,9 @@ def build_bin(out, llvm, sysroot):
 
 # ---- runtime/ ----------------------------------------------------------------------------------------------------------
 
-def runtime_lib(out, llvm, sysroot, gen=None, build_root=None):
-    """libacrt.a (x86-64-v3) and libacrt-v2.a (x86-64-v2), so a machine without AVX2 can install too. gen and
-    build_root as for make_release.runtime_lib (default the lifted game's generated/ and build/release-linux-check)."""
-    if gen is None:
-        gen = MAIN_ROOT / 'generated' / mr.lifted_version()
-    version = gen.name
+def runtime_lib(out, llvm, sysroot, build_root=None):
+    """libacrt.a (x86-64-v3) and libacrt-v2.a (x86-64-v2), so a machine without AVX2 can install too; no lifted game
+    is read. build_root as for make_release.runtime_lib (default build/release-linux-check)."""
     build_root = build_root or CHECK
     rt = out / 'runtime'
     rt.mkdir(parents=True, exist_ok=True)
@@ -418,8 +416,7 @@ def runtime_lib(out, llvm, sysroot, gen=None, build_root=None):
         shutil.rmtree(build, ignore_errors=True)
         run([sys.executable, ROOT / 'tools' / 'build_game.py', '--make-runtime-lib', '--skip-ui-catalogs',
              '--toolchain', llvm, '--sysroot', sysroot, '--cpu', cpu, '--deps', out / 'runtime' / 'deps',
-             '--ninja', out / 'bin' / 'ninja', '--version', version, '--gen', gen,
-             '--out', build])
+             '--ninja', out / 'bin' / 'ninja', '--version', mr.GAME_VERSION, '--out', build])
         shutil.copy2(build / 'libacrt.a', rt / name)
     for p in mr.runtime_files():
         (rt / p.relative_to(ROOT / 'runtime')).parent.mkdir(parents=True, exist_ok=True)
@@ -630,7 +627,7 @@ def collect_licenses(out, sysroot):
         (WORK / 'spirv-tools' / 'LICENSE', 'spirv-tools-LICENSE.txt'),
         (WORK / 'spirv-headers' / 'LICENSE', 'spirv-headers-LICENSE.txt'),
         (WORK / 'hactool-linux' / 'LICENSE', 'hactool-LICENSE.txt'),
-        (MAIN_ROOT / 'refs' / 'MacNativeGames' / 'LICENSE', 'MacNativeGames-LICENSE.txt'),
+        (ROOT / 'tools' / 'vendor' / 'macnativegames' / 'LICENSE', 'MacNativeGames-LICENSE.txt'),
     ]
     for src, name in pairs:
         shutil.copy2(src, lic / name)
@@ -820,11 +817,15 @@ def main():
     ap.add_argument('--prove', action='store_true', help='only run the compile-and-probe check on an existing folder')
     ap.add_argument('--cpu', choices=('v2', 'v3'), default='v3',
                     help='--prove: build and run the check for this CPU level (default v3)')
+    ap.add_argument('--shader-answers', type=Path,
+                    help='recorded shader variants to ship (default generated/shader-answers.bin; none: an empty file)')
     args = ap.parse_args()
     out = args.out.resolve()
     if args.prove:
         prove(out, args.cpu)
         return
+    if args.shader_answers and not args.shader_answers.is_file():
+        sys.exit(f'{args.shader_answers} not found')
     code = ui_text_catalogs.refresh(ROOT)
     if code:
         sys.exit(code)
@@ -839,7 +840,7 @@ def main():
     rtlib = runtime_lib(out, llvm, sysroot)
     build_sysroot(out, sysroot, used_sysroot_files(out, llvm, sysroot, rtlib))
     build_python(out, llvm, sysroot)
-    mr.build_sources(out, llvm_profdata())
+    mr.build_sources(out, llvm_profdata(), args.shader_answers)
     collect_licenses(out, sysroot)
     build_entry(out)
     mr.check_folder(out)

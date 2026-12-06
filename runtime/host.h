@@ -2,7 +2,8 @@
 //
 // Guest addresses are host addresses. Every guest-visible region lies below 2^39 (IPC buffer descriptors carry 39
 // address bits). Fixed parts of the guest address map:
-//   modules           MOD_<X>_BASE from layout.h, from 0x70_0000_0000
+//   modules           from RT_MAIN_BASE (main's base in every game version), at most RT_MAX_MODULES of them; the
+//                     rest of the layout is the generated rt_layout table (dispatch.h) and layout.h
 //   kernel region     RT_KERNEL_BASE, 256 MiB: TLR, TLS blocks, host objects the guest reads (mem_kernel_alloc)
 //   host functions    RT_HOSTFN_BASE, 1 MiB, never accessible: synthetic addresses of host functions
 // The stack, heap and alias regions are placed at start-up (mem_layout).
@@ -73,6 +74,11 @@ void rt_sha256(const void *p, size_t n, uint8_t out[32]);   // BCrypt; fatal if 
 
 // ---- guest address map (fixed part)
 #define RT_ADDRESS_LIMIT (1ull << 39)
+// The runtime library is built once per release, without the lifted game, so it never reads generated/<version>/
+// layout.h: it relies on these two, which hold for every version (recomp/layout.py FIRST_BASE and ORDER: main,
+// subsdk0-9, sdk). romfs.c, compiled per install against layout.h, checks both.
+#define RT_MAIN_BASE 0x7000000000ull
+#define RT_MAX_MODULES 12
 #define RT_KERNEL_BASE 0x7268400000ull                      // above the modules: main + the RomFS image + sdk end
                                                              // around 0x7268275000 (layout.py puts sdk past the image)
 

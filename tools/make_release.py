@@ -1,6 +1,7 @@
 """Assemble the release folder of docs/installer.md ("Release layout") from pinned downloads.
 
     .venv-py314\\Scripts\\python tools\\make_release.py --out build/release/Astral Chain-Setup [--zip build/release/Astral Chain-Setup.zip]
+        [--shader-answers generated/shader-answers.bin]
     .venv-py314\\Scripts\\python tools\\make_release.py --out build/release/Astral Chain-Setup --prove
 
 Needs Python 3.14 (tarfile reads the MSYS2 .zst packages), uv on PATH and network access on the first run. Downloads are
@@ -25,11 +26,17 @@ cached in toolchain/release-dl/ and checked against the sha256 in PINS; a mismat
 runtime/ and bin/ (PATH holds the Windows system directory and those), the way the installer does (ThinLTO and the
 folder's profile, build_game.py --release-opt), then runs the probes of PROBES there.
 
-Both need the game version extracted and lifted first (tools/extract.py, recomp/gen.py): generated/v101, and for
---prove its build/extracted/v101 (they are read, nothing is written to them). The
-runtime library reads only what both versions' layout.h share (MOD_COUNT, MOD_MAIN_BASE), so either serves.
+The folder needs no game files and no lifted game (CI builds it, .github/workflows/x86-builds.yml): the runtime
+library reads no generated/ folder (runtime/host.h RT_MAIN_BASE, RT_MAX_MODULES; build_game.py --make-runtime-lib).
+Only --prove needs the game version extracted and lifted first (tools/extract.py, recomp/gen.py): generated/v101 and
+build/extracted/v101 (they are read, nothing is written to them).
 
-A release also needs build/xlate built from the current sources (tools/build_xlate.py); the script stops first if not.
+data/shader-answers.bin, the shader variants players met (tools/prepare_shaders.py), is --shader-answers, by default
+generated/shader-answers.bin when it exists. Without one the folder ships an empty answers file: the setup then
+prepares every shader with its default variant only, and the game translates the others when it first meets them.
+
+A release also needs build/xlate built from the current sources (tools/build_xlate.py) and toolchain/hactool
+(tools/build_hactool.py); the script stops first if the translator is missing or stale.
 
 The folder contains nothing derived from the game but tools/data/pgo/<version>.profdata, the profile the installer
 compiles with (converted by llvm-mingw's llvm-profdata, which the folder does not ship): check_content runs over it
@@ -412,7 +419,7 @@ def collect_licenses(out):
         (ROOT / 'runtime' / 'shaders' / 'ffx' / 'LICENSE.txt', 'FidelityFX-FSR-LICENSE.txt'),
         (ffx_sdk.license_path(), 'FidelityFX-SDK-LICENSE.txt'),   # FSR 3's passes (runtime/vk_fsr3.c)
         (MAIN_ROOT / 'toolchain' / 'hactool' / 'LICENSE', 'hactool-LICENSE.txt'),
-        (MAIN_ROOT / 'refs' / 'MacNativeGames' / 'LICENSE', 'MacNativeGames-LICENSE.txt'),
+        (ROOT / 'tools' / 'vendor' / 'macnativegames' / 'LICENSE', 'MacNativeGames-LICENSE.txt'),
         (xess_dir() / 'LICENSE.txt', 'XeSS-LICENSE.txt'),
         (xess_dir() / 'third-party-programs.txt', 'XeSS-third-party-programs.txt'),
         (fsr4_dir() / 'LICENSE.txt', 'FidelityFX-SDK-2-LICENSE.txt'),   # FSR 4's signed DLLs (runtime/vk_fsr4.c)
@@ -428,31 +435,29 @@ def collect_licenses(out):
 
 # ---- runtime/, recomp/, tools/, data/ ---------------------------------------------------------------------------------
 
+GAME_VERSION = 'v101'   # the game version this port builds: 1.0.1
+
+
 def lifted_version():
-    """The game version whose generated C the runtime library and --prove build against: this port builds 1.0.1,
-    so generated/v101."""
-    if (MAIN_ROOT / 'generated' / 'v101' / 'layout.json').is_file():
-        return 'v101'
+    """The game version whose generated C --prove builds against: generated/v101, which must exist."""
+    if (MAIN_ROOT / 'generated' / GAME_VERSION / 'layout.json').is_file():
+        return GAME_VERSION
     sys.exit('generated/v101 is missing: extract the game files and lift them first '
              '(tools/extract.py, recomp/gen.py; docs/building.md)')
 
 
-def runtime_lib(out, llvm, gen=None, build_root=None):
+def runtime_lib(out, llvm, build_root=None):
     """Build libacrt.a (x86-64-v3) and libacrt-v2.a (x86-64-v2) with the folder's llvm/, and copy them, the headers
-    and the install-side sources into runtime/. gen: the generated/<version> folder whose layout.h and patches.h the
-    library reads (default the lifted game's; tools/ci_build.py passes a placeholder one); build_root: where the two
-    builds go (default build/release-check)."""
-    if gen is None:
-        gen = MAIN_ROOT / 'generated' / lifted_version()
-    version = gen.name
+    and the install-side sources into runtime/. No lifted game is read. build_root: where the two builds go (default
+    build/release-check)."""
     build_root = build_root or MAIN_ROOT / 'build' / 'release-check'
     rt = out / 'runtime'
     rt.mkdir(parents=True, exist_ok=True)
     for cpu, name in (('v3', 'libacrt.a'), ('v2', 'libacrt-v2.a')):
         build = build_root / f'rtlib-{cpu}'
         run([sys.executable, ROOT / 'tools' / 'build_game.py', '--make-runtime-lib', '--skip-ui-catalogs',
-             '--toolchain', llvm, '--cpu', cpu, '--version', version, '--deps', out / 'runtime' / 'deps',
-             '--ninja', out / 'bin' / 'ninja.exe', '--gen', gen, '--out', build],
+             '--toolchain', llvm, '--cpu', cpu, '--version', GAME_VERSION, '--deps', out / 'runtime' / 'deps',
+             '--ninja', out / 'bin' / 'ninja.exe', '--out', build],
             env=clean_env(llvm / 'bin', out / 'bin'))
         shutil.copy2(build / 'libacrt.a', rt / name)
     for p in runtime_files():
@@ -476,7 +481,28 @@ def pgo_profiles(out, profdata):
         print(f'{dst.relative_to(out).as_posix()}: {mib(dst.stat().st_size)}')
 
 
-def build_sources(out, profdata):
+# tools/prepare_shaders.py's ACSANS header (version 2, 221-byte records), written here without importing it (it needs
+# Python 3.14; tools/make_release_linux.py runs on 3.12)
+ANSWERS_HEADER = b'ACSANS\x00\x00' + struct.pack('<II', 2, 221)
+
+
+def shader_answers(out, src=None):
+    """data/shader-answers.bin: src, else generated/shader-answers.bin, else an empty answers file (the header only),
+    which tools/prepare_shaders.py reads as no recorded variants."""
+    dst = out / 'data' / 'shader-answers.bin'
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src = src or MAIN_ROOT / 'generated' / 'shader-answers.bin'
+    if src.is_file():
+        if src.read_bytes()[:16] != ANSWERS_HEADER:
+            sys.exit(f'{src}: not a version 2 shader-answers.bin (tools/prepare_shaders.py --recordings)')
+        shutil.copy2(src, dst)
+        print(f'data/shader-answers.bin: {src}')
+    else:
+        dst.write_bytes(ANSWERS_HEADER)
+        print(f'data/shader-answers.bin: none recorded ({src} missing): an empty one, default variants only')
+
+
+def build_sources(out, profdata, answers=None):
     copy_tree(ROOT / 'recomp', out / 'recomp', lambda r: not r.endswith(('.py', '.txt')) or '__pycache__' in r)
     for f in TOOLS_FILES:
         (out / 'tools').mkdir(exist_ok=True)
@@ -490,12 +516,7 @@ def build_sources(out, profdata):
     pgo_profiles(out, profdata)
     # The shader variants players met, recorded in play and generated into generated/shader-answers.bin
     # (tools/prepare_shaders.py --recordings); tools/prepare_shaders.py reads them during the prepare step.
-    (out / 'data').mkdir(exist_ok=True)
-    shader_answers = MAIN_ROOT / 'generated' / 'shader-answers.bin'
-    if not shader_answers.is_file():
-        sys.exit('generated/shader-answers.bin is missing: record a play session and run '
-                 'tools/prepare_shaders.py --recordings')
-    shutil.copy2(shader_answers, out / 'data' / 'shader-answers.bin')
+    shader_answers(out, answers)
     # The controller button mods' glyph files: only the blocks their authors redrew, which the setup draws into the
     # player's own ui.pkz (tools/make_prompts_folders.py, installer/steps.py build_prompts).
     copy_tree(ROOT / 'controller-ui', out / 'controller-ui', lambda r: False)
@@ -715,11 +736,15 @@ def main():
     ap.add_argument('--prove', action='store_true', help='only run the compile-and-probe check on an existing folder')
     ap.add_argument('--cpu', choices=('v2', 'v3'), default='v3',
                     help='--prove: build and run the check for this CPU level (default v3)')
+    ap.add_argument('--shader-answers', type=Path,
+                    help='recorded shader variants to ship (default generated/shader-answers.bin; none: an empty file)')
     args = ap.parse_args()
     out = args.out.resolve()
     if args.prove:
         prove(out, args.cpu)
         return
+    if args.shader_answers and not args.shader_answers.is_file():
+        sys.exit(f'{args.shader_answers} not found')
     code = ui_text_catalogs.refresh(ROOT)
     if code:
         sys.exit(code)
@@ -732,7 +757,7 @@ def main():
     build_bin(out)
     build_deps(out)
     runtime_lib(out, llvm)
-    build_sources(out, llvm_profdata())
+    build_sources(out, llvm_profdata(), args.shader_answers)
     build_launcher(out, llvm)
     collect_licenses(out)
     check_folder(out)

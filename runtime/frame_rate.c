@@ -43,7 +43,6 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
-#include "layout.h"
 #include "platform/platform.h"
 #include "simd.h"   // VSF32 and FP_SETS (cpu.h includes it only off AArch64)
 
@@ -546,7 +545,7 @@ void rt_fps_timer(Cpu *c) {
         double per_ms = *(float volatile *)(t + 0xDC);
         if (fabs(per_ms - 0.03) < 1e-8) per_ms = 0.03;
         double s = frame_paced_ms(dt_ms) * per_ms;
-        float *ov = *(float *volatile *)((uintptr_t)MOD_MAIN_BASE + 0xDC0F10ull);   // main+0x8A9570's float
+        float *ov = *(float *volatile *)((uintptr_t)RT_MAIN_BASE + 0xDC0F10ull);   // main+0x8A9570's float
         if (ov && *ov > 0.0f) s *= *ov;
         step = s > 2.0 ? 2.0f : s < 1.0 / 16.0 ? 1.0f / 16.0f : (float)s;
     }
@@ -1366,7 +1365,7 @@ int frame_step_scene_active(void) {
 
 static void cutscene_rate(void) {
     if (!fps60_on) return;
-    uintptr_t base = (uintptr_t)MOD_MAIN_BASE;
+    uintptr_t base = (uintptr_t)RT_MAIN_BASE;
     uint32_t want = frame_step_cutscene() ? 2u : 1u;
     void *volatile *slot = (void *volatile *)(base + 0xCCB7B08ull);
     void *obj = *slot;

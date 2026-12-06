@@ -1,11 +1,11 @@
-# Build checks for the Windows x64 and Linux x86_64 releases, without game files (CONTRIBUTING.md: no game content,
-# keys or generated game code anywhere in the repository or its CI). tools/ci_build.py builds what each release builds
-# from the same pinned downloads, up to where the release needs the lifted game: the toolchain and deps, the runtime
-# library at x86-64-v3 and v2 (against a placeholder generated/ folder), hactool and the shader translator. The checks
-# job runs the repository's tests that need no game files. Each build job uploads what it built (tools/ci_build.py
-# dist/: hactool, the shader translator, the runtime libraries, SHA256SUMS, a README) as a 14-day artifact, and on a
-# pull request one comment (tools/ci_pr_comment.py) shows the run's jobs, their state and those assets; it is posted
-# when the run starts and updated when the builds end. No secrets.
+# The Windows x64 and Linux x86_64 releases, built without game files (CONTRIBUTING.md: no game content, keys or
+# generated game code anywhere in the repository or its CI). tools/ci_build.py runs the release scripts themselves
+# (tools/make_release.py, tools/make_release_linux.py), which need no lifted game: the setup zip and the setup AppImage
+# are what a player downloads, and their own checks run here (check_content over every file, the setup run without
+# game files, the window's selftest). They ship no recorded shader variants (tools/make_release.py --shader-answers).
+# The checks job runs the repository's tests that need no game files. Each build job uploads its release with
+# SHA256SUMS as a 14-day artifact, and on a pull request one comment (tools/ci_pr_comment.py) shows the run's jobs,
+# their state and those assets; it is posted when the run starts and updated when the builds end. No secrets.
 name: x86 builds
 
 on:
@@ -74,7 +74,8 @@ jobs:
           python-version: "3.14"   # tarfile reads the MSYS2 .zst packages (tools/make_release.py)
           cache: pip
           cache-dependency-path: tools/requirements-py314.txt
-      - run: pip install -r tools/requirements-py314.txt
+      # uv installs the setup's own packages into the release's embeddable Python (tools/make_release.py)
+      - run: pip install -r tools/requirements-py314.txt uv==0.9.5
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73   # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_SDK }}
@@ -101,29 +102,19 @@ jobs:
           path: |
             toolchain/release-dl
             toolchain/ffx-sdk
+            toolchain/uv-cache
             ~/.nuget/packages
           key: x86-windows-dl-${{ hashFiles('tools/make_release.py', 'tools/ffx_sdk.py', 'tools/xlate/**') }}
           restore-keys: x86-windows-dl-
-      - name: Build
+      - name: Build the release
         run: python tools/ci_build.py windows --out build/ci
-      - name: Installer window selftest
-        if: ${{ !cancelled() }}
-        run: python -m installer.gui --selftest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         with:
-          name: x86-windows-x64
+          name: Astral-Chain-Setup-windows-x64
           path: build/ci/dist/
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
-        if: failure()
-        with:
-          name: x86-windows-x64-logs
-          path: |
-            build/ci/hactool-src/build.log
-            build/ci/rtlib/*/.ninja_log
-          if-no-files-found: ignore
-          retention-days: 7
+          compression-level: 0   # a zip already
 
   linux:
     name: Linux x86_64 (LLVM, Steam Runtime sniper)
@@ -148,8 +139,10 @@ jobs:
         run: |
           printf '{"sdk": {"version": "%s", "rollForward": "latestPatch"}}\n' "$DOTNET_SDK" > global.json
           cat global.json
-      - name: Shader compiler for the FSR 3 headers
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends glslc spirv-tools
+      # glslc and spirv-tools: the FSR 3 headers the runtime build compiles (tools/ffx_sdk.py); xvfb: a display for
+      # the setup window's selftest (make_release_linux.py check_bundle)
+      - name: Shader compiler and a display
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends glslc spirv-tools xvfb xauth
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
         with:
           path: |
@@ -158,23 +151,15 @@ jobs:
             ~/.nuget/packages
           key: x86-linux-dl-${{ hashFiles('tools/make_release.py', 'tools/make_release_linux.py', 'tools/ffx_sdk.py', 'tools/xlate/**') }}
           restore-keys: x86-linux-dl-
-      - name: Build
-        run: python tools/ci_build.py linux --out build/ci
+      - name: Build the release
+        run: xvfb-run -a python tools/ci_build.py linux --out build/ci
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         with:
-          name: x86-linux-x86_64
+          name: Astral-Chain-Setup-linux-x86_64
           path: build/ci/dist/
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
-        if: failure()
-        with:
-          name: x86-linux-x86_64-logs
-          path: |
-            build/ci/hactool-src/build.log
-            build/ci/rtlib/*/.ninja_log
-          if-no-files-found: ignore
-          retention-days: 7
+          compression-level: 0   # the AppImage is compressed already
 
   # The pull request comment, when the run starts and when the builds end. A pull request from another repository gets
   # a read-only token: the report then goes to the job summary only (tools/ci_pr_comment.py).

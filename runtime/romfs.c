@@ -49,6 +49,11 @@
 #include "restbl.h"
 #include "sha256.h"
 
+// The runtime library (built without the game) assumes these of every layout (host.h); this file is compiled per
+// install against the game's own layout.h, so a layout that breaks them stops the build here.
+_Static_assert(MOD_MAIN_BASE == RT_MAIN_BASE, "main is not at RT_MAIN_BASE: runtime/host.h and recomp/layout.py differ");
+_Static_assert(MOD_COUNT <= RT_MAX_MODULES, "more modules than RT_MAX_MODULES: raise it in runtime/host.h");
+
 #include <zstd.h>
 
 #define NH 65536                     // RomFS handle slots
