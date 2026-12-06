@@ -337,7 +337,8 @@ toolchain, never game code, and needs no lifted game to build: the runtime libra
 (`runtime/host.h` `RT_MAIN_BASE` and `RT_MAX_MODULES` stand in for `layout.h`, and `romfs.c`, compiled per install,
 checks them against it). Only the release scripts' `--prove` needs a lifted game. CI has no recorded shader variants,
 so its releases ship an empty `data/shader-answers.bin` (`--shader-answers` to ship one): the setup then prepares each
-shader's default variant only. Each build job uploads its release (the setup zip, the setup AppImage) with `SHA256SUMS`
+shader's default variant only. The runners have no GPU, so the releases' own setup check runs against Mesa's
+CPU Vulkan driver (lavapipe). Each build job uploads its release (the setup zip, the setup AppImage) with `SHA256SUMS`
 as a 14-day artifact, and on a pull request one comment shows the run's jobs, their state and those downloads
 (`tools/ci_pr_comment.py`; a pull request from another repository gets a read-only token, so its report is in the job
 summary instead).
