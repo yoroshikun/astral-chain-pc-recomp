@@ -7,8 +7,8 @@
 Each platform builds what its release builds (tools/make_release.py, tools/make_release_linux.py) with the same pinned
 downloads and the same functions, up to the point where the release needs the lifted game: the toolchain and deps,
 then the runtime library at both CPU levels (build_game.py --make-runtime-lib), hactool and the shader translator.
-Nothing is packed or uploaded; a failed step is reported and the next one still runs, and the exit code is 1 if any
-step failed.
+<out>/dist/ then holds the built files with SHA256SUMS and a README (the workflow uploads it). A failed step is
+reported and the next one still runs, and the exit code is 1 if any step failed.
 
 The runtime library compiles no generated C, but it includes generated/<version>/layout.h (MOD_COUNT,
 MOD_MAIN_BASE) and patches.h (the patch sets of recomp/patches-v101.txt and the patch page). stub-gen writes both with
@@ -95,6 +95,43 @@ class Steps:
         return 0 if all(ok for _, ok, _ in self.results) else 1
 
 
+DIST_README = """Astral Chain recomp: CI build of {commit} for {platform}, from .github/workflows/x86-builds.yml (tools/ci_build.py).
+
+{files}
+
+libacrt.a and libacrt-v2.a (x86-64-v3 and v2) were compiled against a placeholder generated/ folder (real patch sets,
+made-up module sizes and patch page; tools/ci_build.py stub-gen). They show that the runtime builds and are not a
+release's libraries: link the game with the ones tools/make_release*.py builds from the lifted game.
+hactool and the shader translator are built exactly as the release builds them. Nothing here holds game code or data.
+SHA256SUMS lists every file.
+"""
+
+
+def collect(out, dist, platform):
+    """Copy what the steps built into dist/ with SHA256SUMS and a README; missing outputs (a failed step) are left out."""
+    import hashlib
+    exe = '.exe' if platform == 'windows-x64' else ''
+    files = {f'hactool{exe}': out / 'hactool' / f'hactool{exe}', 'hactool-LICENSE.txt': out / 'hactool' / 'LICENSE',
+             f'ac_xlate{exe}': out / 'xlate' / f'ac_xlate{exe}', 'ac_xlate.id': out / 'xlate' / 'ac_xlate.id',
+             'libacrt.a': out / 'rtlib' / 'rtlib-v3' / 'libacrt.a',
+             'libacrt-v2.a': out / 'rtlib' / 'rtlib-v2' / 'libacrt.a'}
+    shutil.rmtree(dist, ignore_errors=True)
+    dist.mkdir(parents=True)
+    sums, listed = [], []
+    for name, src in files.items():
+        if not src.is_file():
+            print(f'dist: {name} missing ({src})')
+            continue
+        shutil.copy2(src, dist / name)
+        sums.append(f'{hashlib.sha256((dist / name).read_bytes()).hexdigest()}  {name}')
+        listed.append(f'  {name}  {(dist / name).stat().st_size / 2**20:.1f} MiB')
+    commit = os.environ.get('GITHUB_SHA', 'a local checkout')[:12]
+    (dist / 'SHA256SUMS').write_text('\n'.join(sums) + '\n', encoding='utf-8', newline='\n')
+    (dist / 'README.txt').write_text(DIST_README.format(commit=commit, platform=platform, files='\n'.join(listed)),
+                                     encoding='utf-8', newline='\n')
+    print('\n'.join(sums))
+
+
 def ui_catalogs():
     import ui_text_catalogs
     code = ui_text_catalogs.refresh(ROOT)
@@ -127,6 +164,7 @@ def windows(out):
                '--out', out / 'hactool'])
     steps.run('shader translator (NativeAOT win-x64)', mr.run,
               [sys.executable, ROOT / 'tools' / 'build_xlate.py', '--out', out / 'xlate'])
+    steps.run('collect dist/', collect, out, out / 'dist', 'windows-x64')
     return steps.finish()
 
 
@@ -162,6 +200,7 @@ def linux(out):
     steps.run('shader translator (NativeAOT linux-x64, sniper sysroot)', mr.run,
               [sys.executable, ROOT / 'tools' / 'build_xlate.py', '--out', out / 'xlate', '--llvm', llvm,
                '--sysroot', sysroot])
+    steps.run('collect dist/', collect, out, out / 'dist', 'linux-x86_64')
     return steps.finish()
 
 

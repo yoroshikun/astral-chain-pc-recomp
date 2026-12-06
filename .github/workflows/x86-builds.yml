@@ -2,7 +2,10 @@
 # keys or generated game code anywhere in the repository or its CI). tools/ci_build.py builds what each release builds
 # from the same pinned downloads, up to where the release needs the lifted game: the toolchain and deps, the runtime
 # library at x86-64-v3 and v2 (against a placeholder generated/ folder), hactool and the shader translator. The checks
-# job runs the repository's tests that need no game files. Nothing is published; no secrets.
+# job runs the repository's tests that need no game files. Each build job uploads what it built (tools/ci_build.py
+# dist/: hactool, the shader translator, the runtime libraries, SHA256SUMS, a README) as a 14-day artifact, and on a
+# pull request one comment (tools/ci_pr_comment.py) shows the run's jobs, their state and those assets; it is posted
+# when the run starts and updated when the builds end. No secrets.
 name: x86 builds
 
 on:
@@ -107,9 +110,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python -m installer.gui --selftest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: x86-windows-x64
+          path: build/ci/dist/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         if: failure()
         with:
-          name: windows-build-logs
+          name: x86-windows-x64-logs
           path: |
             build/ci/hactool-src/build.log
             build/ci/rtlib/*/.ninja_log
@@ -152,11 +161,62 @@ jobs:
       - name: Build
         run: python tools/ci_build.py linux --out build/ci
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: x86-linux-x86_64
+          path: build/ci/dist/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         if: failure()
         with:
-          name: linux-build-logs
+          name: x86-linux-x86_64-logs
           path: |
             build/ci/hactool-src/build.log
             build/ci/rtlib/*/.ninja_log
           if-no-files-found: ignore
           retention-days: 7
+
+  # The pull request comment, when the run starts and when the builds end. A pull request from another repository gets
+  # a read-only token: the report then goes to the job summary only (tools/ci_pr_comment.py).
+  comment-start:
+    name: PR comment (start)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci_pr_comment.py
+          sparse-checkout-cone-mode: false
+      - run: python3 tools/ci_pr_comment.py "$PR"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
+  comment:
+    name: PR comment
+    needs: [checks, windows, linux]
+    if: github.event_name == 'pull_request' && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci_pr_comment.py
+          sparse-checkout-cone-mode: false
+      - run: python3 tools/ci_pr_comment.py "$PR"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}

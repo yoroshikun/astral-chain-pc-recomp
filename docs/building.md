@@ -336,6 +336,9 @@ they need the lifted game: the release toolchain and deps from their pinned down
 hactool and the shader translator (`tools/ci_build.py windows|linux`, which calls the release scripts' own functions).
 The runtime library compiles against a placeholder `generated/` folder (`tools/ci_build.py stub-gen DIR`: real patch
 sets, made-up module sizes), so it shows that the runtime compiles. It is not a release library.
+Each build job uploads what it built (`build/ci/dist/`, with `SHA256SUMS` and a README) as a 14-day artifact, and
+on a pull request one comment shows the run's jobs, their state and those downloads (`tools/ci_pr_comment.py`; a pull
+request from another repository gets a read-only token, so its report is in the job summary instead).
 
 A change to the host's texts (`runtime/ui_text.*`, `lang/*.po`, `tools/ui_text_catalogs.py`) passes
 `.venv\Scripts\python tools\ui_text_catalogs.py --check`, `tests\ui_text_catalogs_test.py` (the tool's rules, no game
