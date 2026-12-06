@@ -20,6 +20,17 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+// iOS: the fingers belong to the on-screen controls and the menu (touch.h), and SDL makes no mouse of them. Elsewhere
+// a touchscreen stays SDL's mouse, as before the iOS port (the Steam Deck's screen, a touch laptop), and only the
+// on-screen controls, when AC_TOUCH_CONTROLS = 1 turns them on, read the fingers.
+#if TARGET_OS_IPHONE
+#define FINGERS_OWNED 1
+#else
+#define FINGERS_OWNED 0
+#endif
 
 #include "cfg.h"
 #include "gfx.h"
@@ -188,10 +199,12 @@ static void handle(const SDL_Event *e) {
     case SDL_EVENT_FINGER_CANCELED: {
         // On-screen controls (touch.h), or with the menu open the menu's mouse: SDL makes no mouse of the fingers
         // (window_main), so a tap is never a mouse button the game is bound to.
+        // Only a screen's fingers: a Mac's trackpad reports its fingers too (indirect), which are the mouse already.
+        if (SDL_GetTouchDeviceType(e->tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
         int down = e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION;
         int w = 0, h = 0;
         SDL_GetWindowSizeInPixels(g_win, &w, &h);
-        if (menu_is_open()) {
+        if (FINGERS_OWNED && menu_is_open()) {
             static SDL_FingerID menu_finger;
             touch_release_all();   // what a finger held when the menu opened is let go
             if (e->type == SDL_EVENT_FINGER_DOWN && !menu_finger) menu_finger = e->tfinger.fingerID;
@@ -264,7 +277,9 @@ static void window_main(void *arg) {
     g_window_tid = plat_thread_id();
     SDL_SetHint(SDL_HINT_APP_ID, "astralchain");   // Wayland's app id: the desktop file and the taskbar match it
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
+#if FINGERS_OWNED
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");   // fingers go to the on-screen controls (touch.h), not the mouse
+#endif
     g_video_ok = SDL_Init(SDL_INIT_VIDEO);
     if (!g_video_ok) rt_log("gfx: SDL video init failed (%s)", SDL_GetError());
     // SDL's Vulkan queries need its Vulkan loader, which a window would load at creation: the instance and the device
