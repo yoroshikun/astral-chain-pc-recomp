@@ -7,5 +7,8 @@
 	<true/>
 	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
 	<true/>
+	<!-- about 500 MB more on an iPhone Air (6.6 GB, not 6.1); Xcode's development profiles grant it -->
+	<key>com.apple.developer.kernel.increased-debugging-memory-limit</key>
+	<true/>
 </dict>
 </plist>

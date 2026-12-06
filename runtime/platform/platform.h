@@ -66,9 +66,12 @@ int plat_intr_resume(PlatIntr *t, uint64_t to);
 #if defined(__aarch64__)
 // ARM64: code sent to by plat_intr_resume cannot jump back without a free register (compiled code may keep values in
 // x16, x17 and x30; x18 is the OS's). It ends with a branch to plat_intr_continue, every register as the interrupted
-// code had them and the address to go on at stored PLAT_INTR_SLOT bytes below sp, under the 128-byte red zone; a trap
-// there goes on at that address with all registers, flags and FP state as they are.
+// code had them but sp, which is PLAT_INTR_FRAME bytes lower, and the address to go on at stored PLAT_INTR_SLOT bytes
+// below the interrupted sp, under the 128-byte red zone; a trap there goes on at that address with sp raised by
+// PLAT_INTR_FRAME and all other registers, flags and FP state as they are. The slot is above sp at the trap, out of
+// reach of a signal frame.
 #define PLAT_INTR_SLOT 136
+#define PLAT_INTR_FRAME 848
 void plat_intr_continue(void);
 #endif
 

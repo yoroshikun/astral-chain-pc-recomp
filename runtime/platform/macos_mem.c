@@ -555,10 +555,11 @@ static int own_fault(uint64_t a, int access) {
 
 static void fault_handler(int sig, siginfo_t *si, void *ucv) {
     ucontext_t *u = ucv;
-    // plat_intr_continue (platform.h): sigreturn restores every register, so only pc changes.
+    // plat_intr_continue (platform.h): sigreturn restores every register, so only pc and sp change.
     if (sig == SIGTRAP && __darwin_arm_thread_state64_get_pc(u->uc_mcontext->__ss) == (uintptr_t)plat_intr_continue) {
-        uint64_t to = *(const uint64_t *)(uintptr_t)(__darwin_arm_thread_state64_get_sp(u->uc_mcontext->__ss) -
-                                                     PLAT_INTR_SLOT);
+        uintptr_t sp = (uintptr_t)__darwin_arm_thread_state64_get_sp(u->uc_mcontext->__ss) + PLAT_INTR_FRAME;
+        uint64_t to = *(const uint64_t *)(sp - PLAT_INTR_SLOT);
+        __darwin_arm_thread_state64_set_sp(u->uc_mcontext->__ss, sp);
         __darwin_arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, (void *)(uintptr_t)to);
         return;
     }

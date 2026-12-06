@@ -23,12 +23,12 @@ unsigned cfg_version(void);
 int cfg_from_env(const char *name);
 // 1 when the player set name (the environment or astralchain.ini), 0 when cfg_get gives a device profile's default or NULL.
 int cfg_is_set(const char *name);
-// The device profile in use, "deck" or "desktop" (AC_DEVICE_PROFILE, else what the machine is).
+// The device profile in use, "deck", "ios" or "desktop" (AC_DEVICE_PROFILE, else what the machine is).
 const char *cfg_device_profile(void);
 // The one-time Steam Deck move from a stored 1080p output_res to the profile's 1280x720 (cfg.c; cfg_init runs it with
 // the profile and saves). deck = 0 does nothing. Marks astralchain.ini with deck_res_migrated = 1. Returns 0 when
 // nothing ran, 1 when only the marker was set, 2 when output_res was reset too. Not thread-safe against cfg_load.
-// For --probe-cfg only: the device profile from now on, 1 the Steam Deck's, 0 none, in place of the one the first lookup
+// For --probe-cfg only: the device profile from now on, 1 the Steam Deck's, 2 iOS's, 0 none, in place of the one the first lookup
 // fixed. Not thread-safe against readers of the settings.
 void cfg_force_profile(int deck);
 int cfg_migrate_deck_res(int deck);

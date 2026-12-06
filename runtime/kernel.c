@@ -605,7 +605,9 @@ __asm__(".text\n"
 // (PLAT_INTR_SLOT: sp - 136 at entry). It keeps x0-x17, x29, x30, every V register whole (a C call keeps only the low
 // halves of v8-v15), NZCV, FPSR and FPCR; x18 is the OS's and never touched. The frame record (the interrupted
 // code's x29, then its pc) makes a stack walk see the interrupted function as the caller. Nothing can jump back without
-// a free register, so the end restores everything and branches to plat_intr_continue, whose trap goes on at the slot.
+// a free register, so the end restores everything but sp and branches to plat_intr_continue, whose trap goes on at
+// the slot and pops the frame. Popped before the trap, the slot lay below sp, where a signal frame the kernel builds
+// on the thread's own stack overwrites it: an iPhone went on at 0xe67efe1600000000 (2026-12-02).
 __asm__(".text\n"
         ".globl _kern_ap_stub\n"
         ".p2align 2\n"
@@ -679,8 +681,7 @@ __asm__(".text\n"
         "    ldp x14, x15, [sp, #112]\n"
         "    ldp x16, x17, [sp, #128]\n"
         "    ldp x29, x30, [sp, #144]\n"
-        "    add sp, sp, #848\n"
-        "    b _plat_intr_continue\n");
+        "    b _plat_intr_continue\n");   // the frame stays: the trap pops it (PLAT_INTR_FRAME)
 #else
 // The System V version: rsi and rdi are volatile there too, and the interrupted code may keep data in the 128 bytes
 // below its stack pointer (the red zone), so the return slot and the saves go below that. Without a red zone in the

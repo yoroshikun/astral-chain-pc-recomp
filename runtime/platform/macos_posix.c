@@ -12,7 +12,9 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#if !TARGET_OS_IPHONE
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#else
 #include <libproc.h>
 #endif
 #include <limits.h>
@@ -821,6 +823,15 @@ void plat_commit_info(double *proc_mb, double *used_mb, double *limit_mb) {
     uint64_t resident, private_bytes;
     plat_process_memory(&resident, &private_bytes);
     if (private_bytes) *proc_mb = (double)(private_bytes >> 20);
+#if TARGET_OS_IPHONE
+    // iOS stops an app at its memory limit without a word (jetsam): the footprint and what is left show how near.
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) == KERN_SUCCESS) {
+        *used_mb = (double)(vi.phys_footprint >> 20);
+        *limit_mb = *used_mb + (double)(os_proc_available_memory() >> 20);
+    }
+#endif
 }
 
 // ---- child processes

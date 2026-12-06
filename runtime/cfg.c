@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 #include "cfg.h"
 #include "host.h"
@@ -150,7 +153,7 @@ static const CfgMeta metas[] = {
     // HDR output (vk_hdr.c): on at start (the tonemap shader is swapped as shaders load); the nits apply at once
     {"HDR", "0", "0|1", RESTART}, {"HDR_PEAK_NITS", "1000", "400..10000", LIVE}, {"HDR_GAME_NITS", "203", "80..500", LIVE},
     {"HDR_UI_NITS", "203", "80..500", LIVE}, {"HDR_HUE", "80", "0..100", LIVE},
-    {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
+    {"DEVICE_PROFILE", "auto", "auto|desktop|deck|ios", RESTART},
     {"SHADOW_RES", "game", "game|512|768|1024|1536|2048", RESTART},
     {"SHADOW_SCALE", "1", "1..4", RESTART},   // vk_texture.c shadow_scale_of: the game's size unless asked
     {"SHADOW_RANGE", "100", "50..400", RESTART}, {"CONTACT_SHADOWS", "0", "0..100", RESTART},
@@ -417,7 +420,7 @@ int cfg_load(const char *path) {
 
 // ---- device profiles: defaults for a known machine, below the environment and astralchain.ini and above the table, so any
 // key the player sets wins and resetting a key in the menu returns to the profile's value. AC_DEVICE_PROFILE = auto
-// (default: the Steam Deck when the firmware says so), desktop (none) or deck.
+// (default: iOS on an iPhone or iPad, the Steam Deck when the firmware says so), desktop (none), deck or ios.
 //
 // The Steam Deck (LCD Jupiter, OLED Galileo; 1280x800, 16:10, 4 Zen 2 cores, RDNA 2 with 8 CUs sharing 16 GB): the game
 // renders 1280x720, the 16:9 size of the screen's width, and the present fits it into the 1280x800 window with bars of
@@ -438,14 +441,30 @@ int cfg_load(const char *path) {
 // anti_aliasing line once on a Deck, marking the file with deck_aa_migrated = 1 (still a known key, read by nothing);
 // an off picked since then stays, as any player's line does. The frame rate is the table's 60 (the community patch) as
 // well; up to 1.19.2 the profile held the game's shipping 30, and an fps = 30 the player stored stays.
-static const struct { const char *key, *value; } DECK[] = {
+typedef struct { const char *key, *value; } ProfileKey;
+static const ProfileKey DECK[] = {
     {"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1280x800"}, {"OUTPUT_RES", "1280x720"}, {"RENDER_SCALE", "game"},
     {"VK_PRESENT", "fifo"}, {"OPERATION_MODE", "handheld"},
     {"ASTC_BC", "bc1"}, {"TEX_MIP_SKIP", "1024"}, {"TEX_CACHE_MB", "512"}, {"TEX_VRAM_PRESSURE", "70"}, {"ANISO", "game"},
     {"SHADOW_RES", "512"}, {"SHADOW_SCALE", "1"}, {"SHADOW_RANGE", "100"}, {"CONTACT_SHADOWS", "0"}, {"PCSS", "0"},
     {"DRAW_DISTANCE", "100"}, {"LIB_PREBUILD_KEEP", "512"}, {"CPU_BOOST", "0"},
 };
-static int profile = -1;   // 0 none, 1 Steam Deck
+// iOS (docs/ios.md; measured on an iPhone Air, A19 Pro, 12 GB): the system stops an app at its memory limit without a
+// word, 6.1 GB there (6.6 GB with the debugging entitlement), and at 1920x1080 the title screen reached 5.8 GB. So the
+// game renders 1280x720 and runs in handheld mode, which a phone is (smaller render targets, the handheld controller);
+// a 512 MiB texture cache that drops at 70%; the Deck's 512 sun map; fewer prebuilt pipeline libraries kept. Textures
+// stay ASTC, which Apple GPUs sample natively (no BC recompression, no level 0 dropped). fifo, the only present mode
+// MoltenVK gives on iOS.
+static const ProfileKey IOS[] = {
+    {"OUTPUT_RES", "1280x720"}, {"OPERATION_MODE", "handheld"}, {"VK_PRESENT", "fifo"},
+    {"TEX_CACHE_MB", "512"}, {"TEX_VRAM_PRESSURE", "70"}, {"SHADOW_RES", "512"}, {"LIB_PREBUILD_KEEP", "512"},
+};
+static const struct { const char *name, *label; const ProfileKey *keys; size_t n; } PROFILES[] = {
+    {"desktop", NULL, NULL, 0},
+    {"deck", "Steam Deck", DECK, sizeof DECK / sizeof *DECK},
+    {"ios", "iOS", IOS, sizeof IOS / sizeof *IOS},
+};
+static int profile = -1;   // PROFILES index: 0 none, 1 Steam Deck, 2 iOS
 
 static int read_line(const char *path, char *out, size_t n) {
     FILE *f = fopen(path, "r");
@@ -478,13 +497,18 @@ static int profile_of(void) {
     if (p >= 0) return p;
     const char *set = raw_get(PREFIX "DEVICE_PROFILE");
     if (set && !strcmp(set, "deck")) p = 1;
+    else if (set && !strcmp(set, "ios")) p = 2;
     else if (set && *set && strcmp(set, "auto")) p = 0;
+#if TARGET_OS_IPHONE
+    else p = 2;
+#else
     else p = on_steam_deck();
+#endif
     __atomic_store_n(&profile, p, __ATOMIC_RELEASE);
     return p;
 }
 
-const char *cfg_device_profile(void) { return profile_of() ? "deck" : "desktop"; }
+const char *cfg_device_profile(void) { return PROFILES[profile_of()].name; }
 
 // --probe-cfg: the probe checks the table and the deck profile whatever machine and astralchain.ini it runs with, where
 // cfg_init has already fixed the profile.
@@ -501,9 +525,10 @@ static const char *raw_get(const char *name) {
 
 const char *cfg_get(const char *name) {
     const char *v = raw_get(name);
-    if (v || strncmp(name, PREFIX, PREFIX_LEN) || !profile_of()) return v;
-    for (size_t i = 0; i < sizeof DECK / sizeof *DECK; i++)
-        if (!strcasecmp(DECK[i].key, name + PREFIX_LEN)) return DECK[i].value;
+    if (v || strncmp(name, PREFIX, PREFIX_LEN)) return v;
+    const ProfileKey *keys = PROFILES[profile_of()].keys;
+    for (size_t i = 0; i < PROFILES[profile_of()].n; i++)
+        if (!strcasecmp(keys[i].key, name + PREFIX_LEN)) return keys[i].value;
     return NULL;
 }
 
@@ -1061,11 +1086,11 @@ void cfg_init(void) {
         rt_log("cfg: " PREFIX "ANTI_ALIASING=%s is read as " PREFIX "UPSCALING=%s with " PREFIX
                "UPSCALING_QUALITY=native for this run", getenv(PREFIX "ANTI_ALIASING"), legacy_upscaler());
     if (profile_of())
-        rt_log("cfg: device profile Steam Deck: defaults for the keys astralchain.ini does not set (AC_DEVICE_PROFILE=desktop "
-               "turns it off)");
+        rt_log("cfg: device profile %s: defaults for the keys astralchain.ini does not set (AC_DEVICE_PROFILE=desktop "
+               "turns it off)", PROFILES[profile_of()].label);
     // Saved at once, but no file is made only for the marker: without astralchain.ini it stays pending in memory and goes
     // in with the first save that makes the file (a menu change, F11), the only way a stored output_res can appear.
-    int moved = cfg_migrate_deck_res(profile_of()), shape = cfg_migrate_aspect(), focus = cfg_migrate_focus();
+    int moved = cfg_migrate_deck_res(profile_of() == 1), shape = cfg_migrate_aspect(), focus = cfg_migrate_focus();
     if (moved < shape) moved = shape;
     if (moved < focus) moved = focus;
     if (moved == 2 || (moved == 1 && find_ini() && plat_file_exists(ini_path))) cfg_save();

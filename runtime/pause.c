@@ -1,5 +1,6 @@
 // The pause: the game stands still while the in-game menu is open (AC_MENU_PAUSE, on by default) and, with
-// AC_ASSUME_FOCUS=0, while its window is out of focus.
+// AC_ASSUME_FOCUS=0, while its window is out of focus; on iOS while the app is not in front (gfx_present.c
+// gfx_window_background), where nothing is drawn meanwhile: a suspended app may not use the GPU.
 //
 // It is taken at a present (nvn_api_obj.c nvnQueuePresentTexture), so the picture that stays is a whole frame, and it
 // stops the whole guest rather than its frame loop:
@@ -50,13 +51,16 @@
 #define PAUSE_RETRY_NS 2000000000ull          // after a guest that did not stop (kern_pause): the game runs on this long
 #define AWAY_REPEAT_NS 250000000ull           // out of focus: the time between two repeats
 
-enum { WHY_MENU = 1, WHY_FOCUS = 2 };
-static const char *const why_text[] = {"", "menu", "out of focus", "menu and out of focus"};
+enum { WHY_MENU = 1, WHY_FOCUS = 2, WHY_BACKGROUND = 4 };
+static const char *const why_text[] = {"", "menu", "out of focus", "menu and out of focus", "in the background",
+                                       "menu, in the background", "out of focus, in the background",
+                                       "menu, out of focus, in the background"};
 
 // AC_ASSUME_FOCUS is looked up only while out of focus, and at each call, so a change takes effect at once.
 static int pause_reasons(void) {
     int why = menu_is_open() && cfg_bool("AC_MENU_PAUSE") ? WHY_MENU : 0;
     if (!gfx_window_focused() && !cfg_bool("AC_ASSUME_FOCUS")) why |= WHY_FOCUS;
+    if (gfx_window_in_background()) why |= WHY_BACKGROUND;
     return why;
 }
 
@@ -126,8 +130,8 @@ void pause_frame(const tex_t *t) {
         next += repeat_period();   // also how soon the end of the pause is seen
         uint64_t now = kern_now_ns();
         if (next < now) next = now;
-        int away = why & WHY_FOCUS;
-        if (!away || now - shown >= AWAY_REPEAT_NS) {
+        int away = why & (WHY_FOCUS | WHY_BACKGROUND);
+        if (!(why & WHY_BACKGROUND) && (!away || now - shown >= AWAY_REPEAT_NS)) {
             b->repeat(t, 0);
             shown = now;
         }

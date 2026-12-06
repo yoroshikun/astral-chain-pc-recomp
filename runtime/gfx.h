@@ -25,6 +25,8 @@ double gfx_window_present_scale(void);                      // swapchain pixels 
 double gfx_window_refresh_hz(void);                        // refresh rate of the window's monitor; 0 unknown
 const char *gfx_window_present_mode(void);                 // the swapchain's: "fifo", "mailbox", "immediate"; "" before one
 int gfx_window_focused(void);
+void gfx_window_background(int on);                        // iOS: the app leaves the foreground (1) or is in front again (0)
+int gfx_window_in_background(void);                        // pause.c: the game stands still and nothing is drawn
 // Low latency (vk_lowlat.c, AC_LOW_LATENCY): the NVN front end and the input service mark a frame's stages. Each
 // returns at once with the setting off and AC_TRACE=latency unset.
 void lowlat_acquire(int image);                            // the window image is acquired: the sleep, then a new frame

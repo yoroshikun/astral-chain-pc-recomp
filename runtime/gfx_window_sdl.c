@@ -196,7 +196,12 @@ static void handle(const SDL_Event *e) {
             touch_release_all();   // what a finger held when the menu opened is let go
             if (e->type == SDL_EVENT_FINGER_DOWN && !menu_finger) menu_finger = e->tfinger.fingerID;
             if (e->tfinger.fingerID != menu_finger) break;
-            menu_event_mouse_pos(e->tfinger.x * w, e->tfinger.y * h);
+            // the menu takes swapchain pixels, as menu_sdl_event converts the mouse: window points x density x
+            // the present scale (the swapchain need not have the window's pixels)
+            int pw = 0, ph = 0;
+            SDL_GetWindowSize(g_win, &pw, &ph);
+            float d = (float)(gfx_window_sdl_density() * gfx_window_present_scale());
+            menu_event_mouse_pos(e->tfinger.x * pw * d, e->tfinger.y * ph * d);
             if (e->type != SDL_EVENT_FINGER_MOTION) menu_event_mouse_button(0, down);
             if (!down) menu_finger = 0;
         } else if (touch_active() && h > 0) {
@@ -206,6 +211,10 @@ static void handle(const SDL_Event *e) {
     }
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
         touch_release_all();
+        gfx_window_background(1);
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        gfx_window_background(0);
         break;
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) gfx_window_f12();
