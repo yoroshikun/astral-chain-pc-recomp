@@ -99,7 +99,6 @@
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
-#include "layout.h"
 #include "ov.h"
 #include "ui_text.h"
 
@@ -129,7 +128,7 @@ static int keys_held(uint32_t arg) {
     return input_key_held(quest_key(k1)) && (!k2 || input_key_held(quest_key(k2)));
 }
 
-#define QUEST_MGR_GOT (MOD_MAIN_BASE + 0xdb8460ull)
+#define QUEST_MGR_GOT (RT_MAIN_BASE + 0xdb8460ull)
 enum { MGR_SLOTS = 0x248, MGR_SLOT_COUNT = 24, MGR_WARP = 0x930, MGR_WARP_FADE = 0x93c, MGR_TUTORIAL = 0xd04,
        MGR_FREE_COMBAT = 0xd08, MGR_ZONE_WARP = 0xd10 };
 static volatile uint32_t *quest_mgr(void) {
@@ -146,7 +145,7 @@ static void warp_watch(void) {
     memcpy(last, now, sizeof now);
     // The warp's state 2 (main+0x48b59c) moves the player only when no entry of the table at main's GOT slot
     // main+0xdb8970 (count at +0x8b8, entries of 0xd0 from +0x8b8 + 0xc) has the value 3 at its +0xc.
-    const uint8_t *tab = (const uint8_t *)(uintptr_t)*(volatile uint64_t *)(uintptr_t)(MOD_MAIN_BASE + 0xdb8970ull);
+    const uint8_t *tab = (const uint8_t *)(uintptr_t)*(volatile uint64_t *)(uintptr_t)(RT_MAIN_BASE + 0xdb8970ull);
     char states[16 * 11 + 1];   // 16 values of at most 10 digits and a space
     size_t n = 0;
     int count = tab ? *(const volatile int32_t *)(tab + 0x8b8) : 0, blocking = 0;
@@ -178,8 +177,8 @@ void rt_quest_if(Cpu *c) {
 
 // ---- training menu rows (set questmenu)
 enum { MENU_ROWS = 29, MENU_PAGE = 0x400 };
-#define MENU_TABLE (MOD_MAIN_BASE + 0xd71630ull)
-#define MENU_GOT (MOD_MAIN_BASE + 0xdbbdc0ull)
+#define MENU_TABLE (RT_MAIN_BASE + 0xd71630ull)
+#define MENU_GOT (RT_MAIN_BASE + 0xdbbdc0ull)
 typedef struct { uint32_t value, text, group; } MenuRow;
 // The row added after the game's, with its quest: the first <training> of the DLCs (dlc.c; quest_init). One row:
 // recomp/patches-v101.txt counts 29 + 1 rows in the sites' instruction words.
@@ -373,7 +372,7 @@ void quest_init(void) {
     }
     // A row's value picks its quest from the game's table of 17 (main+0xbe30e0, value - 1): only a value whose slot
     // is empty there is free, 2 and 7 in 1.0.1.
-    const uint32_t *quest_table = (const uint32_t *)(uintptr_t)(MOD_MAIN_BASE + 0xbe30e0ull);
+    const uint32_t *quest_table = (const uint32_t *)(uintptr_t)(RT_MAIN_BASE + 0xbe30e0ull);
     uint32_t value, quest;
     for (int i = 0; dlc_training(i, &value, &id, &quest); i++) {
         if (nadded == ADDED_MAX) {

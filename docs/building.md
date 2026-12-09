@@ -330,6 +330,19 @@ Before a commit:
   `git config core.hooksPath .githooks` runs it before each local commit.
 - `build\v101\astralchain.exe --selftest`: layout, dispatch table and host-function registry, without game files.
 
+On every pull request and every push to `main` and `port/macos-arm64`, CI (`.github/workflows/x86-builds.yml`) runs the
+tests that need no game files and builds the Windows x64 and Linux x86_64 releases themselves (`tools/ci_build.py
+windows|linux`, which runs `tools/make_release.py` and `tools/make_release_linux.py`). A release holds the setup and a
+toolchain, never game code, and needs no lifted game to build: the runtime library reads no `generated/` folder
+(`runtime/host.h` `RT_MAIN_BASE` and `RT_MAX_MODULES` stand in for `layout.h`, and `romfs.c`, compiled per install,
+checks them against it). Only the release scripts' `--prove` needs a lifted game. CI has no recorded shader variants,
+so its releases ship an empty `data/shader-answers.bin` (`--shader-answers` to ship one): the setup then prepares each
+shader's default variant only. The runners have no GPU, so the releases' own setup check runs against Mesa's
+CPU Vulkan driver (lavapipe). Each build job uploads its release (the setup zip, the setup AppImage) with `SHA256SUMS`
+as a 14-day artifact, and on a pull request one comment shows the run's jobs, their state and those downloads
+(`tools/ci_pr_comment.py`; a pull request from another repository gets a read-only token, so its report is in the job
+summary instead).
+
 A change to the host's texts (`runtime/ui_text.*`, `lang/*.po`, `tools/ui_text_catalogs.py`) passes
 `.venv\Scripts\python tools\ui_text_catalogs.py --check`, `tests\ui_text_catalogs_test.py` (the tool's rules, no game
 files) and `astralchain.exe --probe-services`, which needs the

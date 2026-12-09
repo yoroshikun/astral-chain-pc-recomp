@@ -46,7 +46,6 @@
 #include "cpu.h"
 #include "gfx.h"
 #include "host.h"
-#include "layout.h"
 #include "ov.h"
 #include "platform/platform.h"
 #include "simd.h"
@@ -739,7 +738,7 @@ int res_wants_wide_overlay(const unsigned out[2]) {
 void rt_fov_s0(Cpu *c) {
     // The game's own cutscene flag (bit 30 of the word at main+0xDB8398), not frame_step_cutscene, which only follows
     // it while the 60 fps patch is on.
-    uint32_t volatile *flags = *(uint32_t volatile *volatile *)((uintptr_t)MOD_MAIN_BASE + 0xDB8398ull);
+    uint32_t volatile *flags = *(uint32_t volatile *volatile *)((uintptr_t)RT_MAIN_BASE + 0xDB8398ull);
     if (flags && (*flags >> 30 & 1)) return;   // the shot's own framing
     float k;
     memcpy(&k, (const uint8_t *)rt_patch_page() + 60, sizeof k);
@@ -988,7 +987,7 @@ static int lens_16x9(const uint8_t *lens) {
 static void ui_camera_refresh(Cpu *c, float want) {
     static const _Alignas(16) float eye[4] = {640, 360, -2040, 1}, target[4] = {640, 360, -2039, 1},
                                     up[4] = {0, -1, 0, 1};
-    uint64_t handle = *(const uint64_t *)((uintptr_t)MOD_MAIN_BASE + UI_CAMERA);
+    uint64_t handle = *(const uint64_t *)((uintptr_t)RT_MAIN_BASE + UI_CAMERA);
     const uint8_t *lens = handle ? *(const uint8_t *const *)(uintptr_t)handle : NULL;
     float have;
     if (!lens || !lens_16x9(lens)) return;   // not made yet, or gone
@@ -998,7 +997,7 @@ static void ui_camera_refresh(Cpu *c, float want) {
     __uint128_t v[32];
     memcpy(x, c->x, sizeof x);
     memcpy(v, c->v, sizeof v);
-    rt_call(c, (uint64_t)MOD_MAIN_BASE + 0x9a2fa0ull, 6, handle, (uint64_t)(uintptr_t)eye, (uint64_t)(uintptr_t)target,
+    rt_call(c, (uint64_t)RT_MAIN_BASE + 0x9a2fa0ull, 6, handle, (uint64_t)(uintptr_t)eye, (uint64_t)(uintptr_t)target,
             (uint64_t)(uintptr_t)up, (uint64_t)0, (uint64_t)1);
     memcpy(c->x, x, sizeof x);
     memcpy(c->v, v, sizeof v);
@@ -1013,7 +1012,7 @@ void rt_wide_dirty_w8(Cpu *c) {
     uint32_t dirty;
     memcpy(&dirty, lens + 0x28c, sizeof dirty);
     if (lens_16x9(lens)) {
-        int ui = c->x[23] == *(const uint64_t *)((uintptr_t)MOD_MAIN_BASE + UI_CAMERA);
+        int ui = c->x[23] == *(const uint64_t *)((uintptr_t)RT_MAIN_BASE + UI_CAMERA);
         float want = bits_f(&W.now), have;
         if (!ui) ui_camera_refresh(c, want);
         memcpy(&have, lens + LENS_ASPECT, sizeof have);
@@ -1090,7 +1089,7 @@ void rt_wide_cone_s0(Cpu *c) {
 // changed. w8 = the camera's dirty word.
 void rt_wide_flat_w8(Cpu *c) {
     uint8_t *cam = (uint8_t *)(uintptr_t)c->x[19];
-    const uint8_t *first = **(uint8_t *const *const *)((uintptr_t)MOD_MAIN_BASE + FLAT_CAMERAS);
+    const uint8_t *first = **(uint8_t *const *const *)((uintptr_t)RT_MAIN_BASE + FLAT_CAMERAS);
     uint32_t dirty;
     memcpy(&dirty, cam + 0x30, sizeof dirty);
     if (first && cam == first + 0x40) {
@@ -1161,7 +1160,7 @@ static void anchor_span(const uint8_t *p, int a, float x, float sx, float *lo, f
 // The name of the interface archive ("hud2", "menu", "core", ...) a layout instance's +0xb4 stands for, from the
 // game's table of them (*(main+0xdc18f0): entries of 0x24 bytes at +8, {the number, the name}, their count at +0x18).
 static const char *anchor_archive(uint32_t arc) {
-    const uint8_t *tab = *(const uint8_t *const *)((uintptr_t)MOD_MAIN_BASE + UI_ARCHIVES);
+    const uint8_t *tab = *(const uint8_t *const *)((uintptr_t)RT_MAIN_BASE + UI_ARCHIVES);
     const uint8_t *ents = tab ? *(const uint8_t *const *)(tab + 8) : NULL;
     uint64_t count = tab ? *(const uint64_t *)(tab + 0x18) : 0;
     for (uint64_t i = 0; ents && i < count && i < 256; i++)
